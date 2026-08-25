@@ -715,7 +715,7 @@
                           CanUserReorderColumns="True"
                           GridLinesVisibility="Horizontal"
                           HorizontalScrollBarVisibility="Auto"
-                          RowDetailsVisibilityMode="Collapsed">
+                          RowDetailsVisibilityMode="Visible">
                     <!-- Row states as style classes: the gateway gets a translucent orange wash (a solid
                          fill fights the text colour in dark mode), unreachable devices get red text. -->
                     <!-- ⚠️ Selection colour via the theme's OWN resource keys, not via a style on the row
@@ -819,12 +819,18 @@
                          facts, and the SMB shares as one-click shortcuts. -->
                     <DataGrid.RowDetailsTemplate>
                         <DataTemplate>
-                            <!-- The open/closed state lives on the item and is pushed onto the row from
-                                 code-behind (see WireRowDetails) – the grid's own visibility mode is
-                                 Collapsed so that no row reserves details height it does not use. IsVisible
-                                 stays bound as well, so a row whose details were opened and then collapsed
-                                 again takes up no space in the frame before the row is re-realized. -->
-                            <StackPanel Margin="34,6,10,10" Spacing="6" IsVisible="{Binding IsExpanded}">
+                            <!-- ⚠️ Mode is Visible and the open/closed state is DRIVEN ENTIRELY by this
+                                 IsVisible binding – no code-behind. The old Collapsed-mode wiring pushed
+                                 AreDetailsVisible onto the row one dispatcher tick after LoadingRow, so a
+                                 refresh that replaced an expanded row (Sync: signature changed) rendered it
+                                 collapsed for a frame and re-opened it – everything below bounced on every
+                                 monitor tick, which is what made scrolling with expanded rows "spin"
+                                 (measured headless: replace → 32 px frame → 128 px). A binding applies
+                                 before the first measure, so the row realizes at its real height.
+                                 ⚠️ The margin sits on the INNER panel: on the outer (IsVisible-bound) root
+                                 it survived as a ~16 px reserved strip under every collapsed row. -->
+                            <StackPanel IsVisible="{Binding IsExpanded}">
+                            <StackPanel Margin="34,6,10,10" Spacing="6">
                                 <StackPanel IsVisible="{Binding HasIpv6}">
                                     <TextBlock Text="IPv6" FontWeight="SemiBold" Opacity="0.6" />
                                     <ItemsControl ItemsSource="{Binding Ipv6Entries}">
@@ -886,6 +892,7 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                            </StackPanel>
                             </StackPanel>
                         </DataTemplate>
                     </DataGrid.RowDetailsTemplate>
@@ -1215,7 +1222,7 @@
                           CanUserReorderColumns="True"
                           HorizontalScrollBarVisibility="Auto"
                           GridLinesVisibility="Horizontal"
-                          RowDetailsVisibilityMode="Collapsed">
+                          RowDetailsVisibilityMode="Visible">
                     <DataGrid.Styles>
                         <!-- Same reasoning as the IPv4 grid: selection is a row concept, not a cell one. -->
                         <Style Selector="DataGridCell /template/ #FocusVisual" x:SetterTargetType="Control">
@@ -1248,10 +1255,14 @@
                         </ControlTheme>
                     </DataGrid.RowTheme>
                     <!-- Row details: the SMB shares THIS address served, as one-click shortcuts. Same
-                         Collapsed-mode + code-behind wiring as the IPv4 grid (see WireRowDetails). -->
+                         Visible-mode + binding-only pattern as the IPv4 grid (see the comment there):
+                         the IsVisible binding applies before the first measure, so a replaced expanded
+                         row never renders a collapsed frame; margin on the inner panel so collapsed
+                         rows reserve nothing. -->
                     <DataGrid.RowDetailsTemplate>
                         <DataTemplate>
-                            <StackPanel Margin="34,6,10,10" Spacing="6" IsVisible="{Binding IsExpanded}">
+                            <StackPanel IsVisible="{Binding IsExpanded}">
+                            <StackPanel Margin="34,6,10,10" Spacing="6">
                                 <!-- A host that refuses to list its shares says so, rather than leaving a
                                      blank that reads as "TikMan never asked". -->
                                 <StackPanel IsVisible="{Binding Facts.SharesDenied}">
@@ -1275,6 +1286,7 @@
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
                                 </StackPanel>
+                            </StackPanel>
                             </StackPanel>
                         </DataTemplate>
                     </DataGrid.RowDetailsTemplate>
@@ -1565,6 +1577,9 @@
             </TabItem>
             <TabItem Header="{loc:Loc Av_UpdatesTitle}" Tag="updates">
                 <loc:UpdateAllView x:Name="UpdateView" />
+            </TabItem>
+            <TabItem Header="{loc:Loc Av_HeatTitle}" Tag="heat">
+                <loc:HeatMapView x:Name="HeatView" />
             </TabItem>
         </TabControl>
     </DockPanel>

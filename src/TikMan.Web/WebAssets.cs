@@ -96,6 +96,19 @@ internal static class WebAssets
          border-radius:0; padding:7px 12px; font-weight:600; cursor:pointer; }
   .tab.on { color:var(--fg); border-bottom-color:var(--accent); }
   .mapbar { display:flex; gap:6px; align-items:center; padding:10px 18px; flex-wrap:wrap; }
+  .heatlegend { width:150px; height:14px; border-radius:3px; display:inline-block;
+    background:linear-gradient(to right,#6FA8DC,#93C47D,#E06666); }
+  .heatwrap { overflow-x:auto; padding:0 18px 18px; }
+  /* The heat table sizes columns to content and lets the trailing filler column absorb the rest, so the
+     value cells pack to the left next to the name instead of spreading to the right edge. */
+  #heattable { border-collapse:separate; border-spacing:0 2px; background:transparent; min-width:0; }
+  #heattable th, #heattable td { padding:6px 10px; font-size:13px; white-space:nowrap; }
+  #heattable thead th { color:var(--muted); font-weight:600; text-align:center; }
+  #heattable th.hname, #heattable td.hname { text-align:left; padding-right:24px; }
+  #heattable td.hname { font-weight:500; color:var(--fg); }
+  #heattable td.hcell { text-align:center; color:#141414; border-radius:4px; font-variant-numeric:tabular-nums; }
+  #heattable td.hblank { background:rgba(128,128,128,0.12); border-radius:4px; }
+  #heattable th.hfill, #heattable td.hfill { width:100%; }
   .seg { background:var(--card); color:var(--fg); border:1px solid var(--line); padding:6px 12px; font-size:13px; }
   .seg.on { background:var(--accent); color:#fff; border-color:var(--accent); }
   #mapRefresh { background:var(--card); color:var(--fg); border:1px solid var(--line); padding:6px 11px; }
@@ -140,6 +153,7 @@ internal static class WebAssets
   <button id="tabIpv6" class="tab">IPv6</button>
   <button id="tabDist" class="tab">IP distribution</button>
   <button id="tabTopo" class="tab">Topology</button>
+  <button id="tabHeat" class="tab">Heat map</button>
 </div>
 <div id="devicesView">
 <div class="bar">
@@ -193,6 +207,15 @@ internal static class WebAssets
     <span class="muted" id="mapstatus"></span>
   </div>
   <svg id="mapsvg" xmlns="http://www.w3.org/2000/svg"></svg>
+</div>
+<div id="heatView" hidden>
+  <div class="mapbar">
+    <button id="heatRefresh">⟳</button>
+    <span class="muted" id="heatstatus"></span>
+    <span class="heatlegend" title="cold → normal → hot"></span>
+  </div>
+  <div class="heatwrap"><table id="heattable"></table></div>
+  <div class="empty" id="heatempty" hidden>No devices with temperature sensors and a saved login. Set a login on MikroTik devices in the desktop app.</div>
 </div>
 <div class="modal" id="modal" hidden>
   <div class="sheet">
@@ -577,15 +600,43 @@ function showView(v){
   $("#devicesView").hidden = v !== "ipv4";
   $("#ipv6View").hidden    = v !== "ipv6";
   $("#mapView").hidden     = v !== "dist" && v !== "topo";
+  $("#heatView").hidden    = v !== "heat";
   $("#tabIpv4").classList.toggle("on", v === "ipv4");
   $("#tabIpv6").classList.toggle("on", v === "ipv6");
   $("#tabDist").classList.toggle("on", v === "dist");
   $("#tabTopo").classList.toggle("on", v === "topo");
+  $("#tabHeat").classList.toggle("on", v === "heat");
   if(v === "ipv6") loadIpv6();
+  if(v === "heat") loadHeat();
   if(v === "dist" || v === "topo"){
     const wantPhysical = v === "topo";
     if(wantPhysical !== mapPhysical || !mapLoaded){ mapPhysical = wantPhysical; loadMap(); }
   }
+}
+
+// The heat map: a per-device SSH read, coloured server-side (blue→green→red) in the chosen unit. The table
+// sizes to content with a trailing filler column, so the values sit next to the name, not at the far edge.
+async function loadHeat(){
+  $("#heatstatus").textContent = "reading temperatures…";
+  let d;
+  try { d = await j("/api/heatmap"); }
+  catch(e){ $("#heatstatus").textContent = "failed to read"; return; }
+  const cols = d.columns || [], rows = d.rows || [];
+  $("#heatempty").hidden = rows.length > 0;
+  let h = "<thead><tr><th class='hname'>Name</th>";
+  for(const c of cols) h += "<th>" + esc(c) + "</th>";
+  h += "<th class='hfill'></th></tr></thead><tbody>";
+  for(const r of rows){
+    h += "<tr><td class='hname'>" + esc(r.name) + "</td>";
+    for(const cell of (r.cells || [])){
+      if(cell.text) h += "<td class='hcell' style='background:" + esc(cell.colour) + "'>" + esc(cell.text) + "</td>";
+      else h += "<td class='hblank'></td>";
+    }
+    h += "<td class='hfill'></td></tr>";
+  }
+  h += "</tbody>";
+  $("#heattable").innerHTML = h;
+  $("#heatstatus").textContent = rows.length ? (rows.length + " devices") : "";
 }
 (function(){
   const svg = $("#mapsvg"); let drag=null, moved=false;
@@ -609,7 +660,9 @@ $("#tabIpv4").onclick = ()=> showView("ipv4");
 $("#tabIpv6").onclick = ()=> showView("ipv6");
 $("#tabDist").onclick = ()=> showView("dist");
 $("#tabTopo").onclick = ()=> showView("topo");
+$("#tabHeat").onclick = ()=> showView("heat");
 $("#mapRefresh").onclick = loadMap;
+$("#heatRefresh").onclick = loadHeat;
 
 document.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{
   const k=th.dataset.k; if(sortKey===k) sortDir*=-1; else {sortKey=k; sortDir=1;} render();

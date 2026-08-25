@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Renci.SshNet;
+using TikMan.Core.Health;
 using TikMan.Core.Models;
 
 namespace TikMan.Core.Api;
@@ -45,6 +46,27 @@ public static class RouterOsSsh
     {
         var text = await RunAsync(host, port, user, password, "/system resource print", ct);
         return text is null ? null : ParseResource(text);
+    }
+
+    // ⚠️ Scripted so the SSH EXEC output is clean, one datum per line, whatever the model. Both are strictly
+    // READ-ONLY (find/get/monitor-once); nothing is written and no interface is touched.
+    //   health → "name,value,type"     (only type "C" rows are temperatures; fan RPM / PSU state are ignored)
+    //   sfp    → "port=temp"            (only ports with a module report an sfp-temperature)
+    private const string HealthScript =
+        ":foreach i in=[/system/health/find] do={:put ([/system/health/get $i name].\",\".[/system/health/get $i value].\",\".[/system/health/get $i type])}";
+    private const string SfpTempScript =
+        ":foreach i in=[/interface/ethernet/find] do={:local t ([/interface/ethernet/monitor $i once as-value]->\"sfp-temperature\"); :if ([:len $t]!=0) do={:put ([/interface/ethernet/get $i name].\"=\".$t)}}";
+
+    /// <summary>Reads the device's temperature sensors (CPU/board/switch/phy + the aggregate SFP sensor) and
+    /// each populated SFP port's module temperature, over the encrypted SSH CLI. Null when the device could not
+    /// be reached / authenticated; an empty list when it answered but has no temperature sensors.</summary>
+    public static async Task<List<TempReading>?> GetTemperaturesAsync(string host, int port, string user,
+        string password, CancellationToken ct = default)
+    {
+        var health = await RunAsync(host, port, user, password, HealthScript, ct);
+        if (health is null) return null;   // couldn't connect / authenticate
+        var sfp = await RunAsync(host, port, user, password, SfpTempScript, ct) ?? "";
+        return MikroTikTemps.Build(MikroTikTemps.ParseHealthLines(health), MikroTikTemps.ParseSfpLines(sfp));
     }
 
     public static async Task<List<(string Mac, string Port)>?> GetBridgeHostsAsync(string host, int port, string user,

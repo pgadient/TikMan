@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using TikMan.Core.Api;
 using TikMan.Core.Discovery;
+using TikMan.Core.Health;
 using TikMan.Core.Models;
 using TikMan.Core.Storage;
 using static TikMan.Core.Localization.LocalizationManager;
@@ -1708,6 +1709,44 @@ public sealed class FleetService
         lock (_lock) Persist();
     }
 
+    /// <summary>Share names for the row-details shortcuts. ⚠️ Enumeration is a Windows API – guarded
+    /// explicitly rather than relying on catch, so Linux/macOS never even reach it. Called from the
+    /// regular probe chain AND from the QNAP early-out (a NAS is exactly the device whose shares matter).</summary>
+    private async Task ProbeSmbSharesAsync(Device d, string host, List<int> ports, CancellationToken ct)
+    {
+        if (!ports.Contains(445) || !OperatingSystem.IsWindows()) return;
+        try
+        {
+            // ⚠️ By NAME first, address last (see ListForHostAsync). Asking the bare IP is what made
+            // shares silently never appear on real servers: they answer a name in seconds and take
+            // the better part of a minute to refuse an address.
+            string knownName;
+            lock (_lock) knownName = d.Name;
+            var shares = await SmbShares.ListForHostAsync(host, knownName, ct).ConfigureAwait(false);
+
+            lock (_lock)
+            {
+                _shareStatus[WebId(d)] = shares.Status;
+                if (shares.Shares.Count > 0)
+                {
+                    d.Shares = shares.Shares.ToList();
+                    // The form that worked – the UNC buttons must use it, not the address.
+                    _shareHost[WebId(d)] = shares.Host;
+
+                    // ⚠️ print$ is probed by name on purpose (a non-admin enumeration hides it) but
+                    // was only ever turned into another share button. It is the driver store of a
+                    // machine that shares printers, so record that as a fact.
+                    // Deliberately NOT a device type: every Windows box with printer sharing on has
+                    // this share, and calling those "printer" would fight the Windows signature rule
+                    // that makes them PCs.
+                    if (d.Shares.Any(s => s.Equals("print$", StringComparison.OrdinalIgnoreCase)))
+                        d.ExtraInfo["Druckerfreigabe"] = "ja";
+                }
+            }
+        }
+        catch { /* best effort – no shares is a normal answer */ }
+    }
+
     private async Task ProbeOneDeviceAsync(Device d, string community, CancellationToken ct)
     {
         // ⚠️ d is the LIVE device (this method writes to it), so every read of its collections has to be
@@ -1733,6 +1772,10 @@ public sealed class FleetService
                 if (qnap.Model.Length > 0) d.ExtraInfo["Modell"] = qnap.Model;
                 if (qnap.Hostname.Length > 0 && d.Name.Length == 0) d.Name = qnap.Hostname;
             }
+            // ⚠️ The early return below used to skip the SMB block too – so a recognised QNAP, of all
+            // things a NAS, was the one device whose shares were never enumerated. Ask it for its shares
+            // before bailing out of the probes that QTS genuinely makes pointless (WMI/SNMP/TLS identity).
+            await ProbeSmbSharesAsync(d, host, ports, ct).ConfigureAwait(false);
             return;
         }
 
@@ -1832,41 +1875,7 @@ public sealed class FleetService
                     if (smb.OsFriendly.Length > 0 && !d.ExtraInfo.ContainsKey("System")) d.ExtraInfo["System"] = smb.OsFriendly;
                 }
 
-            // Share names for the row-details shortcuts. ⚠️ Enumeration is a Windows API – guard explicitly
-            // rather than relying on catch, so Linux/macOS never even reach it.
-            if (OperatingSystem.IsWindows())
-            {
-                try
-                {
-                    // ⚠️ By NAME first, address last (see ListForHostAsync). Asking the bare IP is what made
-                    // shares silently never appear on real servers: they answer a name in seconds and take
-                    // the better part of a minute to refuse an address.
-                    string knownName;
-                    lock (_lock) knownName = d.Name;
-                    var shares = await SmbShares.ListForHostAsync(host, knownName, ct).ConfigureAwait(false);
-
-                    lock (_lock)
-                    {
-                        _shareStatus[WebId(d)] = shares.Status;
-                        if (shares.Shares.Count > 0)
-                        {
-                            d.Shares = shares.Shares.ToList();
-                            // The form that worked – the UNC buttons must use it, not the address.
-                            _shareHost[WebId(d)] = shares.Host;
-
-                            // ⚠️ print$ is probed by name on purpose (a non-admin enumeration hides it) but
-                            // was only ever turned into another share button. It is the driver store of a
-                            // machine that shares printers, so record that as a fact.
-                            // Deliberately NOT a device type: every Windows box with printer sharing on has
-                            // this share, and calling those "printer" would fight the Windows signature rule
-                            // that makes them PCs.
-                            if (d.Shares.Any(s => s.Equals("print$", StringComparison.OrdinalIgnoreCase)))
-                                d.ExtraInfo["Druckerfreigabe"] = "ja";
-                        }
-                    }
-                }
-                catch { /* best effort – no shares is a normal answer */ }
-            }
+            await ProbeSmbSharesAsync(d, host, ports, ct).ConfigureAwait(false);
         }
 
         // ⚠️ Skipped entirely when the community is empty – the user turned SNMP off. Worth an explicit
@@ -2135,6 +2144,55 @@ public sealed class FleetService
         // explicit channel dropdown.)
         try { await CheckAndRememberAsync(id).ConfigureAwait(false); }
         catch { /* best-effort: offline / no answer / rate-limited API */ }
+    }
+
+    // ---- heat map (temperatures) -----------------------------------------------------------------
+
+    /// <summary>Device + SFP temperatures for the heat map, one aligned table (local sensors first, then SFP).
+    /// <para>Reads every MikroTik with a stored login over the encrypted SSH CLI (the secure path – these boxes
+    /// usually refuse the REST HTTPS handshake, and SSH is never cleartext). Strictly read-only. Runs in
+    /// parallel across devices (each SSH handshake is seconds); a device that does not answer is simply left
+    /// out. Other vendors: not read yet – MikroTik covers the fleet that reports temperatures.</para></summary>
+    public async Task<TempTableData> ReadTemperaturesAsync() =>
+        TempTable.Build(await ReadDeviceTemperaturesAsync().ConfigureAwait(false));
+
+    /// <summary>The raw per-device readings (device + IP + its sensors), sorted by name. Both the heat-map
+    /// table and the CSV history build on this; the CSV needs the per-device breakdown and the IP.</summary>
+    public async Task<List<DeviceTemps>> ReadDeviceTemperaturesAsync()
+    {
+        List<Device> targets; int parallel;
+        lock (_lock)
+        {
+            targets = _devices.Where(d => IsMikroTik(d) && d.EncryptedPassword.Length > 0).ToList();
+            parallel = _appData.ParallelDeviceReads is >= 1 and <= 32 ? _appData.ParallelDeviceReads : 8;
+        }
+
+        var results = new List<DeviceTemps>();
+        var resultLock = new object();
+        using var gate = new SemaphoreSlim(parallel);
+        await Task.WhenAll(targets.Select(async d =>
+        {
+            await gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                string host, user, pw, id, name, ip; int sshPort;
+                lock (_lock)
+                {
+                    host = d.Host; user = d.Username; sshPort = d.SshPort;
+                    id = WebId(d); name = Display(d); ip = d.Host;
+                    pw = CredentialProtector.Unprotect(d.EncryptedPassword);
+                }
+                if (pw.Length == 0) return;
+                var readings = await RouterOsSsh.GetTemperaturesAsync(host, sshPort, user, pw).ConfigureAwait(false);
+                if (readings is { Count: > 0 })
+                    lock (resultLock) results.Add(new DeviceTemps(id, name, readings, ip));
+            }
+            catch { /* one unreachable device must not sink the whole read */ }
+            finally { gate.Release(); }
+        })).ConfigureAwait(false);
+
+        results.Sort((a, b) => string.Compare(a.Name, b.Name, System.StringComparison.OrdinalIgnoreCase));
+        return results;
     }
 
     // ---- topology (shared by the headless host and the GUI) --------------------------------------

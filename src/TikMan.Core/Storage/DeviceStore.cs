@@ -60,6 +60,31 @@ public class AppData
     public string MailFrom { get; set; } = "";
     /// <summary>Recipients, comma-separated.</summary>
     public string MailTo { get; set; } = "";
+
+    // ---- scheduled network scan + change e-mail (shares the SMTP block above) --------------------
+    /// <summary>Run a network scan on a schedule and e-mail what changed (off by default). Like the update
+    /// check, this only fires while the app is open; a missed slot is caught up at the next start.</summary>
+    public bool ScanMailEnabled { get; set; }
+    /// <summary>Time of day for the scheduled scan, "HH:mm".</summary>
+    public string ScanMailTime { get; set; } = "03:00";
+    /// <summary>When the scheduled scan last ran (catch-up marker).</summary>
+    public DateTime? LastScanMail { get; set; }
+    /// <summary>Only e-mail when the inventory actually changed (new / gone / status). Off = always send a
+    /// summary after the scan.</summary>
+    public bool ScanMailOnlyChanges { get; set; } = true;
+    /// <summary>The inventory the last scheduled scan saw, so the next one can report what appeared or
+    /// disappeared. Small (id + name + ip per device); persisted so a change is caught across restarts.</summary>
+    public List<ScanKnownDevice> ScanMailKnown { get; set; } = new();
+
+    // ---- thermal history CSV --------------------------------------------------------------------
+    /// <summary>Append device + SFP temperatures to a CSV on an interval (off by default). Long/tidy format
+    /// (timestamp; device; ip; sensor; celsius), which stays valid as sensors come and go.</summary>
+    public bool ThermalCsvEnabled { get; set; }
+    /// <summary>The CSV file to append to. Created (with a header) on first write.</summary>
+    public string ThermalCsvPath { get; set; } = "";
+    /// <summary>Seconds between measurements (UI offers 30 s … 1 h). Clamped to [30, 3600].</summary>
+    public int ThermalCsvIntervalSeconds { get; set; } = 30;
+
     public int PollIntervalSeconds { get; set; } = 30;
     public bool AutoRefreshEnabled { get; set; }
     /// <summary>The continuous alive check (one TCP connect per device to a known-open port, feeding the
@@ -81,6 +106,8 @@ public class AppData
     /// <summary>Light/dark appearance of the cross-platform GUI; System follows the OS.</summary>
     public AppTheme Theme { get; set; } = AppTheme.System;
     public BackupMethod BackupMethod { get; set; } = BackupMethod.Auto;
+    /// <summary>How the heat map shows temperatures. Reads are always in °C; this only changes the display.</summary>
+    public TikMan.Core.Health.TempUnit TemperatureUnit { get; set; } = TikMan.Core.Health.TempUnit.Celsius;
     public int SshPort { get; set; } = 22;
     // The global "default username" setting was removed: the login dialog pre-fills the vendor's factory
     // account itself (FleetService.DefaultUsername – "admin", or "ubnt" for Ubiquiti). An old devices.json
@@ -341,6 +368,15 @@ public class TopoManualEdge
     public string View { get; set; } = "";
     public string From { get; set; } = "";
     public string To { get; set; } = "";
+}
+
+/// <summary>A device as the scheduled scan-mail remembers it, so the next run can tell what is new or gone.
+/// Deliberately tiny and persistable – no live/computed state.</summary>
+public class ScanKnownDevice
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Ip { get; set; } = "";
 }
 
 /// <summary>Loads/saves the app data as JSON under %AppData%\TikMan.</summary>

@@ -1,0 +1,42 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="using:TikMan.App.Avalonia"
+             x:Class="TikMan.App.Avalonia.HeatMapView"
+             x:CompileBindings="False">
+    <UserControl.Styles>
+        <Style Selector="DataGridCell /template/ #FocusVisual" x:SetterTargetType="Control">
+            <Setter Property="IsVisible" Value="False" />
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="DataGridCell /template/ #CurrencyVisual" x:SetterTargetType="Control">
+            <Setter Property="IsVisible" Value="False" />
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+    </UserControl.Styles>
+
+    <DockPanel Margin="0,8,0,0">
+        <!-- Colours are always in °C internally; the unit toggle lives in Settings → General. -->
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="12" Margin="0,0,0,8">
+            <Button Content="{loc:Loc Av_Refresh}" Click="OnRefresh" Classes="action" />
+            <TextBlock Text="{loc:Loc Av_HeatIntro}" VerticalAlignment="Center" Opacity="0.7"
+                       TextWrapping="Wrap" MaxWidth="900" />
+            <!-- Legend: blue (cold) → green (normal) → red (hot). -->
+            <Border CornerRadius="3" Width="150" Height="14" VerticalAlignment="Center">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
+                        <GradientStop Color="#6FA8DC" Offset="0" />
+                        <GradientStop Color="#93C47D" Offset="0.5" />
+                        <GradientStop Color="#E06666" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+        </StackPanel>
+
+        <Panel>
+            <DataGrid x:Name="Grid" IsReadOnly="True" CanUserResizeColumns="True" GridLinesVisibility="All" />
+            <TextBlock x:Name="EmptyNotice" Text="{loc:Loc Av_HeatNoDevices}" IsVisible="False"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20,40,20,0"
+                       TextWrapping="Wrap" MaxWidth="460" TextAlignment="Center" Opacity="0.7" />
+        </Panel>
+    </DockPanel>
+</UserControl>

@@ -24,7 +24,7 @@ public partial class SettingsWindow : Window
     // instance the fleet reads from (reflection keeps the two lists – XAML + here – from drifting).
     private static readonly string[] Fields =
     {
-        "Language", "PersistDeviceList", "NoInitialScan",
+        "Language", "TemperatureUnit", "PersistDeviceList", "NoInitialScan",
         "CheckForUpdates", "ExpandRowsByDefault",
         "ShowListInfo", "ShowVncNotice", "ShowContactButtons",
         "SnmpCommunity", "PingTimeoutMs", "PingRetries", "PollIntervalSeconds",
@@ -34,6 +34,8 @@ public partial class SettingsWindow : Window
         "WebServerAutoStart", "WebServerUseHttps", "WebServerPort", "WebServerUser", "WebServerCertPath",
         "AutoCheckEnabled", "AutoCheckTime", "SmtpHost", "SmtpPort", "SmtpUser", "SmtpUseTls", "NotifyLevel",
         "MailFrom", "MailTo",
+        "ScanMailEnabled", "ScanMailTime", "ScanMailOnlyChanges",
+        "ThermalCsvEnabled", "ThermalCsvPath", "ThermalCsvIntervalSeconds",
         "SoftwareRendering", "DisableActionLog", "ScanUnpingableHosts", "MaxConcurrentProbes", "CustomPorts",
         "ParallelDeviceReads",
     };
@@ -43,37 +45,49 @@ public partial class SettingsWindow : Window
     // ⚠️ FindControl, not x:Name fields (the recurring Avalonia generator trap) – reliable in the ctor.
     private ComboBox? _languageBox;
     private TextBox? _webPwBox, _smtpPwBox, _certPwBox;
-    // Whether the user actually edited each password box. ⚠️ Needed since the boxes are pre-filled with a
-    // stand-in: without it, saving would re-encrypt the stand-in and overwrite the real password with it.
-    private bool _webPwTouched, _smtpPwTouched, _certPwTouched;
+    // What each password box was pre-filled with on open ("*****" stand-in, decrypted value, or "").
+    // "Edited" is computed at USE time as `box.Text != initial` – deliberately NOT via TextChanged.
+    // ⚠️ Avalonia raises TextBox.TextChanged DEFERRED through the dispatcher, so the old
+    // "set the text, THEN subscribe" trick did not work: the event for the pre-fill itself arrived
+    // after the subscription, marked the box as user-edited the moment the dialog opened, and the
+    // next save re-encrypted the "*****" stand-in over the real password (test mail failed the same
+    // way). A text comparison has no ordering to get wrong.
+    private string _webPwInitial = "", _smtpPwInitial = "", _certPwInitial = "";
+    private bool _webPwAuthoritative;
+
+    // (Edge case: a real password that is literally "*****" would read as "unchanged" – accepted.)
+    private bool WebPwEdited => (_webPwBox?.Text ?? "") != _webPwInitial;
+    private bool SmtpPwEdited => (_smtpPwBox?.Text ?? "") != _smtpPwInitial;
+    private bool CertPwEdited => (_certPwBox?.Text ?? "") != _certPwInitial;
 
     /// <summary>Pre-fills a password box with a fixed-length stand-in when something is stored, so the field
     /// shows "a password is set" instead of looking empty. The box masks its text, so the stand-in is only
-    /// ever seen as five dots. Editing it sets the touched flag – that, not the content, is what decides
-    /// whether the stored value is replaced on save.</summary>
-    private static void ShowStoredPassword(TextBox? box, string stored, Action onEdited)
+    /// ever seen as five dots. Returns the initial text – comparing against it later decides whether the
+    /// stored value is replaced on save (see the field comment above for why no event is used).</summary>
+    private static string ShowStoredPassword(TextBox? box, string stored)
     {
-        if (box is null) return;
-        if (stored.Length > 0) box.Text = "*****";
-        // Subscribed AFTER the pre-fill, so setting the stand-in does not itself count as an edit.
-        box.TextChanged += (_, _) => onEdited();
+        if (box is null) return "";
+        var initial = stored.Length > 0 ? "*****" : "";
+        if (initial.Length > 0) box.Text = initial;
+        return initial;
     }
 
     /// <summary>Pre-fills a password box with the <b>decrypted</b> password, for a password the user has to
     /// be able to read back rather than merely confirm exists.
     ///
-    /// <para>Returns true when the real value went in – the caller then treats the box as authoritative, so
-    /// clearing it clears the stored password. Returns false when the blob would not decrypt (written under
-    /// another Windows profile): the stand-in is shown instead, because saving an empty box would otherwise
-    /// destroy a password TikMan only failed to <i>read</i>.</para></summary>
-    private static bool ShowPlainPassword(TextBox? box, string encrypted, Action onEdited)
+    /// <para>Returns authoritative=true when the real value went in – the caller then always re-saves the
+    /// box, so clearing it clears the stored password. Returns false when the blob would not decrypt
+    /// (written under another Windows profile): the stand-in is shown instead and only an actual edit is
+    /// saved, because saving the box as-is would otherwise destroy a password TikMan only failed to
+    /// <i>read</i>. The initial text is returned for the same use-time comparison as the other boxes.</para></summary>
+    private static (bool Authoritative, string Initial) ShowPlainPassword(TextBox? box, string encrypted)
     {
-        if (box is null) return false;
+        if (box is null) return (false, "");
         var plain = encrypted.Length > 0 ? CredentialProtector.Unprotect(encrypted) : "";
         var authoritative = encrypted.Length == 0 || plain.Length > 0;
-        box.Text = authoritative ? plain : "*****";
-        box.TextChanged += (_, _) => onEdited();
-        return authoritative;
+        var initial = authoritative ? plain : "*****";
+        box.Text = initial;
+        return (authoritative, initial);
     }
     private TextBlock? _updateStatus, _ouiStatus, _captureStatus;
     private Button? _checkUpdateButton, _ouiButton, _applyUpdateButton;
@@ -87,6 +101,7 @@ public partial class SettingsWindow : Window
         foreach (var f in Fields)
             if (typeof(AppData).GetProperty(f) is { } p) _original[f] = p.GetValue(appData);
 
+        _settingsTabs = this.FindControl<TabControl>("SettingsTabs");
         _languageBox = this.FindControl<ComboBox>("LanguageBox");
         _webPwBox = this.FindControl<TextBox>("WebPwBox");
         _smtpPwBox = this.FindControl<TextBox>("SmtpPwBox");
@@ -100,14 +115,13 @@ public partial class SettingsWindow : Window
 
         // ⚠️ The web password comes back in the CLEAR, unlike the two below. It is the password the user
         // types into a browser on another machine, so it has to be readable back – a stand-in makes a
-        // forgotten one unrecoverable except by resetting it. Touched is set straight away, so the box is
-        // authoritative from here on: clearing it clears the stored password.
+        // forgotten one unrecoverable except by resetting it. Authoritative means the box is always saved,
+        // so clearing it clears the stored password.
         // Fallback: a blob that will not decrypt (written under a different Windows profile) keeps the
         // stand-in, so saving cannot silently destroy a password TikMan merely failed to read.
-        _webPwTouched = ShowPlainPassword(_webPwBox, _appData.WebServerEncryptedPassword,
-            () => _webPwTouched = true);
-        ShowStoredPassword(_smtpPwBox, _appData.SmtpEncryptedPassword, () => _smtpPwTouched = true);
-        ShowStoredPassword(_certPwBox, _appData.WebServerCertPassword, () => _certPwTouched = true);
+        (_webPwAuthoritative, _webPwInitial) = ShowPlainPassword(_webPwBox, _appData.WebServerEncryptedPassword);
+        _smtpPwInitial = ShowStoredPassword(_smtpPwBox, _appData.SmtpEncryptedPassword);
+        _certPwInitial = ShowStoredPassword(_certPwBox, _appData.WebServerCertPassword);
 
         // Offer the installed VLC when the field is still empty. ⚠️ Only a path that actually exists is
         // filled in, and only into an empty field – overwriting a chosen player, or presenting a guess as a
@@ -129,6 +143,21 @@ public partial class SettingsWindow : Window
         // The language applies on Save (not on every pick) – deliberate: a half-changed dialog that
         // re-translates under the cursor while you are still deciding is worse than one clean switch.
         if (_languageBox is not null) _languageBox.ItemsSource = Enum.GetValues<AppLanguage>();
+        // Heat-map unit (°C / °F). Bound SelectedItem, choices filled in code – same pattern as the language box.
+        if (this.FindControl<ComboBox>("TempUnitBox") is { } tempBox)
+            tempBox.ItemsSource = Enum.GetValues<TikMan.Core.Health.TempUnit>();
+
+        // Thermal-CSV interval: fixed choices with human labels (the enum stores seconds). Filled in code and
+        // driven by SelectionChanged, because Avalonia's ComboBox has no SelectedValuePath to bind an int to.
+        if (this.FindControl<ComboBox>("ThermalIntervalBox") is { } ivBox)
+        {
+            ivBox.ItemsSource = _intervals;
+            ivBox.SelectedItem = _intervals.FirstOrDefault(o => o.Seconds == _appData.ThermalCsvIntervalSeconds)
+                                 ?? _intervals[0];
+        }
+
+        // Gate the mail notifications on a configured SMTP server (info + disabled toggles until then).
+        UpdateNotificationsGate();
 
         // ⚠️ Populated in code, not bound. The three choices need real sentences ("TikMan's own SSH
         // terminal"), which a bound enum would render as "BuiltIn"; and the selection has to drive the path
@@ -314,9 +343,13 @@ public partial class SettingsWindow : Window
         var button = this.FindControl<Button>("TestMailButton");
         if (status is null) return;
 
-        var typed = _smtpPwBox?.Text ?? "";
+        // ⚠️ Only override with the box's text when the user ACTUALLY edited it (text differs from the
+        // pre-filled stand-in), never just "the box is non-empty": on reopen the box holds "*****"
+        // (see ShowStoredPassword), and testing with that instead of the stored password made a
+        // correctly-saved password look wrong. When unchanged, use the stored one – exactly what the
+        // scheduled run and Save do.
         var settings = AutoCheck.SettingsFrom(_appData);
-        if (typed.Length > 0) settings = settings with { Password = typed };
+        if (SmtpPwEdited) settings = settings with { Password = _smtpPwBox?.Text ?? "" };
 
         // Validate first: SmtpClient cannot do implicit TLS (465) and would otherwise fail as a timeout
         // minutes later instead of saying what is wrong.
@@ -433,16 +466,16 @@ public partial class SettingsWindow : Window
 
     private void OnSave(object? sender, RoutedEventArgs e)
     {
-        // ⚠️ Only a box the user actually edited replaces its stored password – the SMTP and certificate
-        // boxes are pre-filled with a stand-in, so "non-empty" does not mean "newly typed". Clearing an
-        // edited box clears the stored password, which is the only way to remove one.
-        // The web password is the exception: it is pre-filled in the clear and therefore authoritative from
-        // the start (its flag is already true), so an untouched save simply re-writes the same value.
-        if (_webPwTouched)
+        // ⚠️ Only a box whose text actually differs from what it was pre-filled with replaces its stored
+        // password – the SMTP and certificate boxes show a stand-in, so "non-empty" does not mean "newly
+        // typed". Clearing an edited box clears the stored password, which is the only way to remove one.
+        // The web password is the exception: pre-filled in the clear and therefore authoritative, so an
+        // untouched save simply re-writes the same value.
+        if (_webPwAuthoritative || WebPwEdited)
             _appData.WebServerEncryptedPassword = Encrypt(_webPwBox?.Text);
-        if (_smtpPwTouched)
+        if (SmtpPwEdited)
             _appData.SmtpEncryptedPassword = Encrypt(_smtpPwBox?.Text);
-        if (_certPwTouched)
+        if (CertPwEdited)
             _appData.WebServerCertPassword = Encrypt(_certPwBox?.Text);
 
         // ⚠️ NOT swallowed. This used to be `catch { }`, so a settings write that failed looked exactly like
@@ -471,6 +504,75 @@ public partial class SettingsWindow : Window
         foreach (var f in Fields)
             if (typeof(AppData).GetProperty(f) is { } p && _original.TryGetValue(f, out var v)) p.SetValue(_appData, v);
         Close();
+    }
+
+    // ---- notifications gate (needs a configured SMTP server) ----
+
+    /// <summary>Whether enough of the SMTP server is filled in to actually send: a host, a From and a To.</summary>
+    private bool SmtpConfigured() =>
+        _appData.SmtpHost.Trim().Length > 0 && _appData.MailFrom.Trim().Length > 0 && _appData.MailTo.Trim().Length > 0;
+
+    /// <summary>Shows the "configure SMTP first" note and disables the e-mail-notification toggles until the
+    /// SMTP server is set – and forces them off while it isn't, so a notification can't be armed with no way to
+    /// send it. The thermal CSV is untouched (it needs no SMTP). Re-run on open and when this tab is shown, so
+    /// it reflects SMTP fields the user just edited on the other tab.</summary>
+    private void UpdateNotificationsGate()
+    {
+        var ok = SmtpConfigured();
+        if (this.FindControl<Border>("SmtpRequiredInfo") is { } info) info.IsVisible = !ok;
+        foreach (var name in new[] { "AutoCheckBox", "ScanMailBox" })
+            if (this.FindControl<CheckBox>(name) is { } cb)
+            {
+                cb.IsEnabled = ok;
+                if (!ok) cb.IsChecked = false;   // no mail notification without a way to send it
+            }
+    }
+
+    /// <summary>Set AFTER the XAML has loaded. ⚠️ The TabControl raises SelectionChanged for its initial
+    /// selection DURING the load, before the ctor's FindControl calls have run; the handler must not call
+    /// FindControl then (it throws "no parent name scope" mid-load). While this is still null the handler is a
+    /// no-op, which is fine – the ctor runs the gate once explicitly.</summary>
+    private TabControl? _settingsTabs;
+
+    private void OnSettingsTabChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        // ⚠️ SelectionChanged bubbles from inner combos too – only act on the TabControl's own change.
+        if (_settingsTabs is null || !ReferenceEquals(e.Source, _settingsTabs)) return;
+        UpdateNotificationsGate();
+    }
+
+    // ---- thermal CSV controls ----
+
+    private sealed record IntervalOption(int Seconds, string Label) { public override string ToString() => Label; }
+
+    private static readonly IntervalOption[] _intervals =
+    {
+        new(30, "30 s"), new(60, "1 min"), new(120, "2 min"), new(180, "3 min"),
+        new(300, "5 min"), new(900, "15 min"), new(3600, "1 h"),
+    };
+
+    private void OnThermalIntervalChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (sender is ComboBox { SelectedItem: IntervalOption o }) _appData.ThermalCsvIntervalSeconds = o.Seconds;
+    }
+
+    private async void OnBrowseThermalCsv(object? sender, RoutedEventArgs e)
+    {
+        var sp = TopLevel.GetTopLevel(this)?.StorageProvider;
+        if (sp is null) return;
+        var file = await sp.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Thermal history CSV",
+            SuggestedFileName = "tikman-thermals.csv",
+            DefaultExtension = "csv",
+            ShowOverwritePrompt = false,   // we APPEND, so an existing file is expected, not overwritten
+            FileTypeChoices = new[] { new FilePickerFileType("CSV") { Patterns = new[] { "*.csv" } } },
+        });
+        var path = file?.TryGetLocalPath();
+        if (string.IsNullOrEmpty(path)) return;
+        _appData.ThermalCsvPath = path;
+        // AppData is not observable, so push the value into the (two-way) box explicitly.
+        if (this.FindControl<TextBox>("ThermalPathBox") is { } box) box.Text = path;
     }
 }
 

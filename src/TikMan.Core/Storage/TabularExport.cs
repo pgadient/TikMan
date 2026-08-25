@@ -70,10 +70,15 @@ public static class TabularExport
     }
 
     /// <summary>Quotes a CSV field only when it has to be: a comma, quote or newline in the value. Embedded
-    /// quotes are doubled, per RFC 4180 – a value like <c>He said "hi", loudly</c> must survive a round trip.</summary>
+    /// quotes are doubled, per RFC 4180 – a value like <c>He said "hi", loudly</c> must survive a round trip.
+    /// ⚠️ A leading formula trigger (= + - @, tab) is defused with a leading apostrophe: most cell values
+    /// come from the NETWORK (names via mDNS/DHCP, models via SNMP – all spoofable), and a device calling
+    /// itself "=HYPERLINK(…)" must open in a spreadsheet as text, not run as a formula (CSV injection).</summary>
     public static string CsvField(string? value)
     {
         value ??= "";
+        if (value.Length > 0 && value[0] is '=' or '+' or '-' or '@' or '\t')
+            value = "'" + value;
         return value.IndexOfAny(new[] { ',', '"', '\n', '\r' }) >= 0
             ? "\"" + value.Replace("\"", "\"\"") + "\""
             : value;

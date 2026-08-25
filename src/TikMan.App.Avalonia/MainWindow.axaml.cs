@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     // moment it embedded its own controls.
     private BackupAllView _backupView = null!;
     private UpdateAllView _updateView = null!;
+    private HeatMapView _heatView = null!;
     private TextBlock _publicIpV4Text = null!;
     private TextBlock _publicIpV6Text = null!;
     private TextBlock _publicIpSep = null!;
@@ -63,6 +64,8 @@ public partial class MainWindow : Window
 
     /// <summary>The scheduled update check. Created once the window is open, stopped when it closes.</summary>
     private AutoCheck? _autoCheck;
+    private ScanMailScheduler? _scanMail;
+    private ThermalCsvLogger? _thermalCsv;
     private HistoryChart? _monitorChart;
     private ComboBox? _monitorInterval;
     private CheckBox? _logAutoRefresh;
@@ -96,6 +99,7 @@ public partial class MainWindow : Window
         AvaloniaXamlLoader.Load(this);
         _backupView = this.FindControl<BackupAllView>("BackupView")!;
         _updateView = this.FindControl<UpdateAllView>("UpdateView")!;
+        _heatView = this.FindControl<HeatMapView>("HeatView")!;
         _publicIpV4Text = this.FindControl<TextBlock>("PublicIpV4Text")!;
         _publicIpV6Text = this.FindControl<TextBlock>("PublicIpV6Text")!;
         _publicIpSep = this.FindControl<TextBlock>("PublicIpSep")!;
@@ -109,12 +113,11 @@ public partial class MainWindow : Window
         _themeLightItem = this.FindControl<MenuItem>("ThemeLightItem");
         _themeDarkItem = this.FindControl<MenuItem>("ThemeDarkItem");
         _deviceGrid = this.FindControl<DataGrid>("DeviceGrid")!;
-        WireRowDetails(_deviceGrid);
         WireFocusKeeper();
         WireDragSelect(_deviceGrid);
         WireColumnResize(_deviceGrid);
         WireScrollbarDrag();
-        if (this.FindControl<DataGrid>("Ipv6Grid") is { } v6Grid) { WireColumnResize(v6Grid); WireRowDetails(v6Grid); }
+        if (this.FindControl<DataGrid>("Ipv6Grid") is { } v6Grid) WireColumnResize(v6Grid);
         _detailTabs = this.FindControl<TabControl>("DetailTabs");
         // The Monitoring/Logs tabs hide for devices that don't support them. If the hidden tab was the
         // selected one, the pane would show its (blank) content with no visible header – snap back to
@@ -217,6 +220,7 @@ public partial class MainWindow : Window
         DataContext = _vm;
         _backupView.Attach(_vm.Fleet);
         _updateView.Attach(_vm.Fleet, _vm.Settings);
+        _heatView.Attach(_vm.Fleet, _vm.Settings);
         // When every credential-based re-read has finished, the topology's evidence is complete – rebuild it
         // automatically so a saved login yields the fresh map with no manual "rearrange". Marshalled to the
         // UI thread (the event fires on the last read's worker thread).
@@ -280,12 +284,18 @@ public partial class MainWindow : Window
             // Arm the nightly check once the window is up. A missed slot (app closed at 03:00) is caught up
             // on this first tick, which is the point of the schedule on a desktop app.
             _autoCheck = new AutoCheck(_vm.Fleet, _vm.Settings, _vm.ReportAction, _vm.SaveSettings);
+            // The scheduled network scan + change e-mail, and the thermal-CSV logger – same "arm while the
+            // window is up, catch up a missed slot" pattern.
+            _scanMail = new ScanMailScheduler(_vm.Fleet, _vm.Settings, _vm.ReportAction, _vm.SaveSettings);
+            _thermalCsv = new ThermalCsvLogger(_vm.Fleet, _vm.Settings, _vm.ReportAction);
 
             ApplyMinimumWidth();
         };
         Closed += (_, _) =>
         {
             _autoCheck?.Stop();
+            _scanMail?.Stop();
+            _thermalCsv?.Stop();
             GridLayout.Capture(_deviceGrid, _vm.Settings);
             if (this.FindControl<DataGrid>("Ipv6Grid") is { } v6c)
                 GridLayout.Capture(v6c, _vm.Settings, GridLayout.Slot.Ipv6);
@@ -485,6 +495,8 @@ public partial class MainWindow : Window
         await new SettingsWindow(_vm.Settings).ShowDialog(this);
         _vm.SettingsChanged(); // the dialog edits AppData directly – re-read the view-affecting settings
         _autoCheck?.Apply();   // arm or disarm the nightly check to match what was just saved
+        _scanMail?.Apply();    // ditto the scheduled scan + change mail
+        _thermalCsv?.Apply();  // and the thermal-CSV logger (interval / path / on-off)
         RefreshWebMenu();      // web creds may now exist – reflect start/stop availability
     }
 
@@ -909,58 +921,12 @@ public partial class MainWindow : Window
         };
     }
 
-    /// <summary>Opens and closes a row's detail area from the item's own <c>IsExpanded</c> flag.
-    ///
-    /// <para>⚠️ The grid's <c>RowDetailsVisibilityMode</c> is <b>Collapsed</b>, and that is deliberate. The
-    /// obvious setting – <c>Visible</c>, with the template collapsing itself per row – reserves the details
-    /// height on <b>every</b> row whether or not anything is shown. That left a ~28px strip under each row
-    /// that belonged to the row but to no cell: the DataGrid selects on a cell, so a click there hit nothing,
-    /// and a selected row was a band with white space around it. Measured, not guessed: colouring cells and
-    /// row differently showed 46px of cells inside a 74px row.</para>
-    ///
-    /// <para>So the mode stays Collapsed – no row reserves anything – and the open state is pushed onto the
-    /// realized row here instead. <c>LoadingRow</c> covers scrolling and recycling; the per-item subscription
-    /// covers the expander being clicked while the row is on screen.</para></summary>
-    private void WireRowDetails(DataGrid grid)
-    {
-        grid.LoadingRow += (_, e) =>
-        {
-            if (e.Row.DataContext is not IExpandableRow item) return;
-            // ⚠️ Posted, not assigned here. The grid runs its own details-visibility pass right after
-            // LoadingRow and overwrites whatever this event set – which is why an earlier attempt at a
-            // per-row style setter looked like it did nothing. One dispatcher turn later the pass is done
-            // and the assignment sticks.
-            //
-            // ⚠️ And the row is re-checked inside the post. Rows are recycled, and during a scan the list
-            // changes under them: by the time this runs the row may already show a different device, and
-            // applying the old device's state to it would open or close the wrong row.
-            var row = e.Row;
-            global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (ReferenceEquals(row.DataContext, item)) row.AreDetailsVisible = item.IsExpanded;
-            });
-            item.PropertyChanged -= OnRowExpansionChanged;
-            item.PropertyChanged += OnRowExpansionChanged;
-        };
-
-        // Rows are recycled, so a handler left on an item that scrolled away would keep updating a row that
-        // now shows a different device.
-        grid.UnloadingRow += (_, e) =>
-        {
-            if (e.Row.DataContext is IExpandableRow item) item.PropertyChanged -= OnRowExpansionChanged;
-        };
-
-        void OnRowExpansionChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-        {
-            if (e.PropertyName != nameof(IExpandableRow.IsExpanded)) return;
-            if (sender is not IExpandableRow item) return;
-            // global::, because inside this namespace "Avalonia" binds to TikMan.App.Avalonia.
-            var row = global::Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(grid)
-                          .OfType<DataGridRow>()
-                          .FirstOrDefault(r => ReferenceEquals(r.DataContext, item));
-            if (row is not null) row.AreDetailsVisible = item.IsExpanded;
-        }
-    }
+    // Row details need no code-behind any more: RowDetailsVisibilityMode is Visible and the template's
+    // root binds IsVisible to the item's IsExpanded. The old Collapsed-mode wiring (LoadingRow + a posted
+    // AreDetailsVisible assignment) opened a replaced expanded row one dispatcher tick late, so every
+    // monitor refresh rendered it collapsed for a frame – everything below bounced, and scrolling with
+    // several expanded rows felt broken. The binding applies before the row's first measure; the details
+    // margin sits on an inner panel so collapsed rows reserve no height (the historic strip).
 
     /// <summary>Maps the IPv6 selection back to devices, so the detail pane and every device action keep
     /// working from this view – the rows are addresses, but the actions are about devices.
@@ -1441,6 +1407,8 @@ public partial class MainWindow : Window
         // Opening the update tab refreshes the list and kicks off a check right away, so the
         // Installed/Available columns are current without pressing the button (no-op if one is already running).
         if (tag == "updates") { _updateView.Reload(); _updateView.AutoCheckOnOpen(); return; }
+        // Opening the heat map reads temperatures (a quick per-device SSH round trip) and colours the grid.
+        if (tag == "heat") { _heatView.Reload(); return; }
         if (tag is not "logical" and not "physical") return;
 
         // ⚠️ Reuse an already-built map on a plain tab switch instead of rebuilding it. The physical build

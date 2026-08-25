@@ -234,6 +234,9 @@ public sealed class WebServer : IDisposable
             case "/api/topology":
                 await WriteJsonAsync(stream, await _backend.GetTopologyAsync(QueryValue(req.Query, "view") == "physical"));
                 break;
+            case "/api/heatmap":
+                await WriteJsonAsync(stream, await _backend.GetHeatMapAsync());
+                break;
             case "/api/device":
                 var detail = _backend.GetDevice(QueryValue(req.Query, "id") ?? "");
                 if (detail is null)

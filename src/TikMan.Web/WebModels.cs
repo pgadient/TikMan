@@ -87,6 +87,18 @@ public sealed record BackupResult(bool Ok, string Message, string FileName, stri
     public static BackupResult Fail(string message) => new(false, message, "", "", Array.Empty<byte>());
 }
 
+/// <summary>The heat map for the browser: the sensor column labels (device's own CPU/board first, then the
+/// SFP modules) and one row per device. Colours are pre-computed server-side (blue→green→red, the same scale
+/// as the desktop grid) and the values are already in the user's chosen unit, so the JavaScript just paints.</summary>
+public sealed record HeatMapDto(IReadOnlyList<string> Columns, IReadOnlyList<HeatMapRowDto> Rows);
+
+/// <summary>One device's heat-map row: its name and a cell per column (aligned by position).</summary>
+public sealed record HeatMapRowDto(string Name, IReadOnlyList<HeatCellDto> Cells);
+
+/// <summary>One heat-map cell: the formatted temperature and its colour (both empty when the device lacks
+/// that sensor, drawn as a blank cell).</summary>
+public sealed record HeatCellDto(string Text, string Colour);
+
 /// <summary>Live scan state for the dashboard's progress indicator. <see cref="Progress"/> is 0..1, or
 /// -1 when the current phase is indeterminate; both are only meaningful while <see cref="Scanning"/>.</summary>
 public sealed record WebStatus(bool Scanning, double Progress, string Phase, int DeviceCount);
@@ -122,6 +134,10 @@ public interface IWebBackend
     /// address-distribution view) as laid-out nodes + edges. Slow the first time a physical view gathers
     /// forwarding tables.</summary>
     Task<TopoGraph> GetTopologyAsync(bool physical);
+
+    /// <summary>The heat map: device + SFP temperatures, coloured, in the user's unit. A per-device read
+    /// (SSH), so it is async and reflects the moment it is asked.</summary>
+    Task<HeatMapDto> GetHeatMapAsync();
 
     /// <summary>Current scan state (running? how far? which phase? how many devices).</summary>
     WebStatus GetStatus();

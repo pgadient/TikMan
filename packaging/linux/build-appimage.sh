@@ -49,9 +49,9 @@ TOOL="${APPIMAGETOOL:-appimagetool}"
 if command -v "$TOOL" >/dev/null 2>&1; then
     # --no-appstream: skip the AppStream metadata step, which aborts the whole pack when appstreamcli
     # isn't installed (as on a minimal build box / WSL). The AppImage itself doesn't need it.
-    ARCH="$ARCH" "$TOOL" --no-appstream "$APPDIR" "$OUT/TikMan-$ARCH.AppImage"
-    echo "built $OUT/TikMan-$ARCH.AppImage"
+    ARCH="$ARCH" "$TOOL" --no-appstream "$APPDIR" "$OUT/TikMan-linux-$ARCH.AppImage"
+    echo "built $OUT/TikMan-linux-$ARCH.AppImage"
 else
     echo "appimagetool not found — AppDir is complete; run appimagetool on any Linux box to pack it:" >&2
-    echo "  appimagetool $APPDIR TikMan-$ARCH.AppImage" >&2
+    echo "  appimagetool $APPDIR TikMan-linux-$ARCH.AppImage" >&2
 fi

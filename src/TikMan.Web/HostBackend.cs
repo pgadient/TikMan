@@ -191,4 +191,19 @@ public sealed class HostBackend : IWebBackend
                 n.X, n.Y, n.W, n.H, n.Fill, n.Line, n.Text, n.Vendor, n.Model, n.Kind)).ToList(),
             layout.Edges.Select(e => new TopoEdgeDto(e.From, e.To)).ToList());
     }
+
+    // ---- heat map --------------------------------------------------------------------------------
+
+    public async Task<HeatMapDto> GetHeatMapAsync()
+    {
+        var unit = _appData.TemperatureUnit;                              // the display unit; reads are °C
+        var table = await _fleet.ReadTemperaturesAsync().ConfigureAwait(false);
+        var columns = table.Columns.Select(c => c.Label).ToList();
+        var rows = table.Rows.Select(r => new HeatMapRowDto(r.Name,
+            r.Cells.Select(c => c is null
+                ? new HeatCellDto("", "")                                 // no such sensor on this device
+                : new HeatCellDto(TikMan.Core.Health.TempScale.Format(c.Value, unit),
+                                  TikMan.Core.Health.TempScale.HexFor(c.Value))).ToList())).ToList();
+        return new HeatMapDto(columns, rows);
+    }
 }

@@ -9,7 +9,7 @@
         Title="{loc:Loc Av_SettingsTitle}">
     <!-- Button.action and its glyph style live in App.axaml – one definition for every window. -->
     <StackPanel Margin="20" Spacing="14">
-        <TabControl>
+        <TabControl x:Name="SettingsTabs" SelectionChanged="OnSettingsTabChanged">
             <TabItem Header="{loc:Loc Av_TabGeneral}">
                 <StackPanel Spacing="10" Margin="0,10,0,0">
                     <!-- Backup method used to have a row here. Gone: the backup transport is chosen per
@@ -35,6 +35,12 @@
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
+                    </Grid>
+                    <Grid ColumnDefinitions="200,*" RowDefinitions="Auto">
+                        <TextBlock Grid.Column="0" Text="{loc:Loc Av_TempUnit}" VerticalAlignment="Center" />
+                        <!-- Heat-map unit. Reads are always °C; this only changes the display. -->
+                        <ComboBox Grid.Column="1" x:Name="TempUnitBox" HorizontalAlignment="Stretch"
+                                  SelectedItem="{Binding TemperatureUnit, Mode=TwoWay}" />
                     </Grid>
                     <CheckBox Content="{loc:Loc Av_SetPersist}" IsChecked="{Binding PersistDeviceList, Mode=TwoWay}" />
                     <CheckBox Content="{loc:Loc Av_SetNoScan}" IsChecked="{Binding NoInitialScan, Mode=TwoWay}" />
@@ -235,12 +241,9 @@
 
             <TabItem Header="{loc:Loc Av_TabMail}">
                 <StackPanel Spacing="10" Margin="0,10,0,0">
-                    <CheckBox Content="{loc:Loc Av_AutoCheck}" IsChecked="{Binding AutoCheckEnabled, Mode=TwoWay}" />
                     <Grid ColumnDefinitions="200,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-                        <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Loc Av_Time}" VerticalAlignment="Center" />
-                        <TextBox   Grid.Row="0" Grid.Column="1" Text="{Binding AutoCheckTime, Mode=TwoWay}" PlaceholderText="03:00" />
-                        <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Loc Av_SmtpHost}" VerticalAlignment="Center" Margin="0,8,0,0" />
-                        <TextBox   Grid.Row="1" Grid.Column="1" Text="{Binding SmtpHost, Mode=TwoWay}" Margin="0,8,0,0" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Loc Av_SmtpHost}" VerticalAlignment="Center" />
+                        <TextBox   Grid.Row="1" Grid.Column="1" Text="{Binding SmtpHost, Mode=TwoWay}" />
                         <!-- ⚠️ STARTTLS sits directly ABOVE the port, because it is what decides which port
                              is right: 587 with STARTTLS is the ordinary submission pair. Below the whole
                              block it read as an afterthought to a number the user had already typed. -->
@@ -259,19 +262,6 @@
                         <TextBox   Grid.Row="7" Grid.Column="1" Text="{Binding MailTo, Mode=TwoWay}" Margin="0,8,0,0" />
                     </Grid>
 
-                    <!-- ⚠️ This decides WHEN a mail is sent, not how much is in it – the mail is the same
-                         report either way. "Errors only" still includes available updates: an update waiting
-                         is the news, and a mail that only ever arrived when TikMan itself broke would be a
-                         strange definition of a report.
-                         The options are filled in code: the enum names ("Info", "ErrorsOnly") were shown
-                         raw, which is a name for a value, not an answer to a question. -->
-                    <Grid ColumnDefinitions="200,*" RowDefinitions="Auto" Margin="0,4,0,0">
-                        <TextBlock Grid.Column="0" Text="{loc:Loc Av_NotifyLevel}" VerticalAlignment="Center" />
-                        <ComboBox Grid.Column="1" x:Name="NotifyLevelBox" HorizontalAlignment="Stretch"
-                                  SelectionChanged="OnNotifyLevelChanged"
-                                  ToolTip.Tip="{loc:Loc Av_NotifyLevelTip}" />
-                    </Grid>
-
                     <!-- ⚠️ Without this the user can only find out whether the SMTP settings work by waiting
                          for 03:00 and seeing whether a mail arrives. -->
                     <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
@@ -284,9 +274,59 @@
                         <TextBlock x:Name="TestMailStatus" VerticalAlignment="Center" TextWrapping="Wrap"
                                    FontSize="12" Opacity="0.85" />
                     </StackPanel>
-
-                    <TextBlock Opacity="0.6" TextWrapping="Wrap" FontSize="12" Text="{loc:Loc Av_MailHint}" />
                 </StackPanel>
+            </TabItem>
+
+            <TabItem Header="{loc:Loc Av_TabAuto}">
+                <ScrollViewer>
+                <StackPanel Spacing="12" Margin="0,10,0,0">
+                    <!-- Shown when SMTP isn't configured; the two mail toggles below are disabled until it is
+                         (their IsEnabled / this IsVisible are set in code, on open and on switching to this tab). -->
+                    <Border x:Name="SmtpRequiredInfo" IsVisible="False" Background="{DynamicResource HintBrush}"
+                            BorderBrush="{DynamicResource HintBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                        <TextBlock Text="{loc:Loc Av_NotifSmtpRequired}" TextWrapping="Wrap" FontSize="12"
+                                   Foreground="{DynamicResource HintInkBrush}" />
+                    </Border>
+
+                    <!-- Firmware update check (the SMTP config itself lives on the SMTP-server tab). -->
+                    <TextBlock Text="{loc:Loc Av_NotifUpdateSection}" FontWeight="SemiBold" />
+                    <CheckBox x:Name="AutoCheckBox" Content="{loc:Loc Av_AutoCheck}" IsChecked="{Binding AutoCheckEnabled, Mode=TwoWay}" />
+                    <Grid ColumnDefinitions="200,*" RowDefinitions="Auto,Auto">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Loc Av_Time}" VerticalAlignment="Center" />
+                        <TextBox   Grid.Row="0" Grid.Column="1" Text="{Binding AutoCheckTime, Mode=TwoWay}" PlaceholderText="03:00" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Loc Av_NotifyLevel}" VerticalAlignment="Center" Margin="0,8,0,0" />
+                        <ComboBox  Grid.Row="1" Grid.Column="1" x:Name="NotifyLevelBox" HorizontalAlignment="Stretch"
+                                   Margin="0,8,0,0" SelectionChanged="OnNotifyLevelChanged" ToolTip.Tip="{loc:Loc Av_NotifyLevelTip}" />
+                    </Grid>
+
+                    <Separator Margin="0,6" />
+
+                    <!-- Scheduled network scan → change e-mail. Reuses the SMTP settings. -->
+                    <TextBlock Text="{loc:Loc Av_ScanMailSection}" FontWeight="SemiBold" />
+                    <CheckBox x:Name="ScanMailBox" Content="{loc:Loc Av_ScanMailEnable}" IsChecked="{Binding ScanMailEnabled, Mode=TwoWay}" />
+                    <Grid ColumnDefinitions="200,*" RowDefinitions="Auto">
+                        <TextBlock Grid.Column="0" Text="{loc:Loc Av_Time}" VerticalAlignment="Center" />
+                        <TextBox Grid.Column="1" Text="{Binding ScanMailTime, Mode=TwoWay}" PlaceholderText="03:00" />
+                    </Grid>
+                    <CheckBox Content="{loc:Loc Av_ScanMailOnlyChanges}" IsChecked="{Binding ScanMailOnlyChanges, Mode=TwoWay}" />
+                    <TextBlock Opacity="0.6" TextWrapping="Wrap" FontSize="12" Text="{loc:Loc Av_ScanMailHint}" />
+
+                    <Separator Margin="0,6" />
+
+                    <!-- Thermal history CSV. -->
+                    <TextBlock Text="{loc:Loc Av_ThermalSection}" FontWeight="SemiBold" />
+                    <CheckBox Content="{loc:Loc Av_ThermalEnable}" IsChecked="{Binding ThermalCsvEnabled, Mode=TwoWay}" />
+                    <Grid ColumnDefinitions="200,*,Auto" RowDefinitions="Auto,Auto">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Loc Av_ThermalPath}" VerticalAlignment="Center" />
+                        <TextBox Grid.Row="0" Grid.Column="1" x:Name="ThermalPathBox" Text="{Binding ThermalCsvPath, Mode=TwoWay}" />
+                        <Button Grid.Row="0" Grid.Column="2" Click="OnBrowseThermalCsv" Content="…" Margin="6,0,0,0" Classes="action" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Loc Av_ThermalInterval}" VerticalAlignment="Center" Margin="0,8,0,0" />
+                        <ComboBox Grid.Row="1" Grid.Column="1" x:Name="ThermalIntervalBox" HorizontalAlignment="Stretch"
+                                  Margin="0,8,0,0" SelectionChanged="OnThermalIntervalChanged" />
+                    </Grid>
+                    <TextBlock Opacity="0.6" TextWrapping="Wrap" FontSize="12" Text="{loc:Loc Av_ThermalHint}" />
+                </StackPanel>
+                </ScrollViewer>
             </TabItem>
 
             <TabItem Header="{loc:Loc Av_TabTrouble}">

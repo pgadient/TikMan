@@ -14,6 +14,14 @@ public partial class MainWindow : IWebBackend
 {
     private WebServer? _webServer;
 
+    /// <summary>The WPF client has no heat-map feature (it lives in the Avalonia client and the headless
+    /// host, which read temperatures through the shared FleetService). Its web dashboard serves an empty
+    /// table, so the tab shows its own "no devices with temperature sensors" hint instead of erroring.</summary>
+    public System.Threading.Tasks.Task<HeatMapDto> GetHeatMapAsync() =>
+        System.Threading.Tasks.Task.FromResult(
+            new HeatMapDto(new System.Collections.Generic.List<string>(),
+                new System.Collections.Generic.List<HeatMapRowDto>()));
+
     /// <summary>Starts the server if it isn't already running. <paramref name="announce"/> is true when
     /// the user flipped the menu switch (so we surface problems), false on silent auto-start at launch.</summary>
     private void StartWebServer(bool announce)
