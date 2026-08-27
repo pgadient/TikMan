@@ -87,6 +87,29 @@ public sealed record BackupResult(bool Ok, string Message, string FileName, stri
     public static BackupResult Fail(string message) => new(false, message, "", "", Array.Empty<byte>());
 }
 
+/// <summary>One device the backup assistant can act on: config export always (that is the entry
+/// condition), the binary <c>.backup</c> additionally for MikroTik.</summary>
+public sealed record BackupTargetDto(string Id, string Name, string Ip, string Model,
+    bool CanBinary);
+
+/// <summary>One device's outcome of a batch backup run. <see cref="Partial"/> mirrors the desktop
+/// assistant: the config export worked but the requested binary backup did not – the config IS saved.</summary>
+public sealed record BackupRunRowDto(string Id, string Name, bool Ok, bool Partial, string Message,
+    IReadOnlyList<string> Files);
+
+/// <summary>The result of a batch backup run: the per-device log rows plus whether a ZIP with all the
+/// produced files is ready to download (fetched separately, so the log arrives as JSON).</summary>
+public sealed record BackupRunDto(IReadOnlyList<BackupRunRowDto> Rows, string ZipName, bool HasZip);
+
+/// <summary>One device the update assistant can act on (MikroTik with a stored login – the only vendor
+/// with a device-side install). Installed/Latest reflect the last check the app has seen.</summary>
+public sealed record UpdateTargetDto(string Id, string Name, string Ip, string Model,
+    string Installed, string Latest, bool UpdateAvailable);
+
+/// <summary>The outcome of a per-device update check, for the assistant's table.</summary>
+public sealed record UpdateCheckDto(bool Ok, string Installed, string Latest, bool UpdateAvailable,
+    string Message);
+
 /// <summary>The heat map for the browser: the sensor column labels (device's own CPU/board first, then the
 /// SFP modules) and one row per device. Colours are pre-computed server-side (blue→green→red, the same scale
 /// as the desktop grid) and the values are already in the user's chosen unit, so the JavaScript just paints.</summary>
@@ -162,4 +185,30 @@ public interface IWebBackend
     /// <summary>Product name + version for the page header.</summary>
     string AppTitle { get; }
     string AppVersion { get; }
+
+    // ---- batch backup / update assistants (HTTPS-only, every endpoint) --------------------------
+
+    /// <summary>The devices the batch backup can act on (config-backup-capable, i.e. with a login).</summary>
+    IReadOnlyList<BackupTargetDto> GetBackupTargets();
+
+    /// <summary>Runs config backups (plus the binary .backup where requested and possible) for the given
+    /// devices, in order, and keeps the produced files as one ZIP for <see cref="GetBackupZip"/>. The
+    /// backup bytes can contain device secrets – never logged, and the web server only ever calls this
+    /// over HTTPS.</summary>
+    Task<BackupRunDto> RunBackupsAsync(IReadOnlyList<string> ids, bool alsoBinary);
+
+    /// <summary>The ZIP produced by the last <see cref="RunBackupsAsync"/>, or null when none. HTTPS-only,
+    /// like the per-device backup download.</summary>
+    BackupResult? GetBackupZip();
+
+    /// <summary>The devices the update assistant can act on.</summary>
+    IReadOnlyList<UpdateTargetDto> GetUpdateTargets();
+
+    /// <summary>Asks one device for its installed/latest version (HTTPS-REST → SSH, like the GUI).</summary>
+    Task<UpdateCheckDto> CheckDeviceUpdateAsync(string id);
+
+    /// <summary>Starts the update install on one device. ⚠️ The device reboots – the browser confirms
+    /// before calling. HTTPS-only (state-changing; an HTTP man-in-the-middle must not be able to
+    /// trigger reboots).</summary>
+    Task<ActionResult> InstallDeviceUpdateAsync(string id);
 }

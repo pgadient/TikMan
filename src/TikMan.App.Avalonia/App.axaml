@@ -248,6 +248,13 @@
         <Style Selector="DataGridRow:selected DataGridCell ComboBox TextBlock">
             <Setter Property="Foreground" Value="#101010" />
         </Style>
+        <!-- …and the same for the +/− expander: it sits on its own grey plate, not on the blue, so its sign
+             must stay dark on a selected row too. Without this the "selected cell text = white" rule above
+             turned the − white on the grey plate, where it all but vanished. More specific (names the
+             ToggleButton), so it wins over the generic white. -->
+        <Style Selector="DataGridRow:selected DataGridCell ToggleButton TextBlock">
+            <Setter Property="Foreground" Value="#141414" />
+        </Style>
 
         <!-- ⚠️ Grid selection checkbox: a plain black-on-white box, its own self-contained template, so it is
              clearly visible BOTH on a white row and on the blue selected row. Semi's default check is a pale
@@ -276,6 +283,48 @@
         <Style Selector="DataGrid DataGridCell CheckBox:checked /template/ Path#Check">
             <Setter Property="IsVisible" Value="True" />
         </Style>
+
+        <!-- ⚠️ Grid row-expander (+/−): its own grey-on-dark button template, for exactly the same reason as
+             the checkbox above. Semi's default ToggleButton tinted the sign blue, which all but vanished on
+             the blue selected row. A mid-grey plate with a dark, bold +/− reads clearly on a white row AND
+             on the blue selection – the same #C9CCD1 plate the row-detail share buttons use. Scoped to
+             ToggleButtons inside a DataGrid cell, so ToggleButtons elsewhere keep the theme. The +/− content
+             lives here too (was inline in the cells), so the two grids stay in step. A self-contained
+             template means the theme's per-state (pointerover/checked) blues have nothing to override. -->
+        <Style Selector="DataGrid DataGridCell ToggleButton">
+            <Setter Property="Content" Value="+" />
+            <Setter Property="Foreground" Value="#141414" />
+            <Setter Property="Background" Value="#C9CCD1" />
+            <Setter Property="BorderBrush" Value="#8A9099" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1" CornerRadius="{TemplateBinding CornerRadius}">
+                        <ContentPresenter Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="DataGrid DataGridCell ToggleButton:pointerover">
+            <Setter Property="Background" Value="#B9BEC5" />
+            <Setter Property="Foreground" Value="#141414" />
+        </Style>
+        <Style Selector="DataGrid DataGridCell ToggleButton:pressed">
+            <Setter Property="Background" Value="#A7ACB4" />
+            <Setter Property="Foreground" Value="#141414" />
+        </Style>
+        <Style Selector="DataGrid DataGridCell ToggleButton:checked">
+            <Setter Property="Content" Value="−" />
+            <Setter Property="Background" Value="#C9CCD1" />
+            <Setter Property="Foreground" Value="#141414" />
+        </Style>
+        <Style Selector="DataGrid DataGridCell ToggleButton:checked:pointerover">
+            <Setter Property="Background" Value="#B9BEC5" />
+            <Setter Property="Foreground" Value="#141414" />
+        </Style>
     </Application.Styles>
 
     <!-- Two-tone button glyphs: the icon is drawn in the theme's ink (black on light, white on dark) on the
@@ -300,6 +349,12 @@
                          (0xF2 ≈ 95%) keeps a hint of the map showing through. -->
                     <SolidColorBrush x:Key="OverlayCardBrush" Color="#F2F6F7F9" />
                     <SolidColorBrush x:Key="OverlayCardBorderBrush" Color="#D2D7DE" />
+                    <!-- Ground behind the scan-progress + discovery-protocol band. The light peak is the page's
+                         own white, so at its brightest the band melts into the page (no border); an overlay fades
+                         a hair of grey in and out while a scan runs so the band gently "breathes". Pulse kept
+                         light so the darker peak stays subtle. -->
+                    <SolidColorBrush x:Key="DiscoveryFillBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="DiscoveryPulseBrush" Color="#E9EBEF" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="GlyphBrush" Color="#F2F2F2" />
@@ -322,6 +377,10 @@
                     <!-- Dark-theme counterpart: near-opaque dark card so the (light) text stays readable. -->
                     <SolidColorBrush x:Key="OverlayCardBrush" Color="#F22B2E33" />
                     <SolidColorBrush x:Key="OverlayCardBorderBrush" Color="#454A52" />
+                    <!-- Dark counterpart: a slightly elevated dark grey ground (no border); the pulse overlay
+                         is a hair lighter so the band breathes on dark too. -->
+                    <SolidColorBrush x:Key="DiscoveryFillBrush" Color="#2B2E33" />
+                    <SolidColorBrush x:Key="DiscoveryPulseBrush" Color="#3A3E45" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 

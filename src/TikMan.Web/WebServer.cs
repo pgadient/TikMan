@@ -276,7 +276,48 @@ public sealed class WebServer : IDisposable
                         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { ok = false, message = backup.Message }, JsonOpts)));
                 else
                     await WriteAsync(stream, 200, backup.ContentType, backup.Bytes,
-                        $"Content-Disposition: attachment; filename=\"{backup.FileName}\"");
+                        $"Content-Disposition: attachment; filename=\"{HeaderFileName(backup.FileName)}\"");
+                break;
+            case "/api/backup/targets":
+                // The whole assistant is HTTPS-only – the target list already names what has a stored
+                // login, and everything actionable from here needs HTTPS anyway.
+                if (!IsHttps) { await HttpsRequired(stream); break; }
+                await WriteJsonAsync(stream, _backend.GetBackupTargets());
+                break;
+            case "/api/backup/run":
+                if (!IsPost(req.Method)) { await MethodNotAllowed(stream); break; }
+                // The produced files carry device secrets (exports include hashed/ciphered credentials),
+                // and the run itself needs the stored logins – HTTPS only, like the per-device backup.
+                if (!IsHttps) { await HttpsRequired(stream); break; }
+                var runForm = ParseForm(req.Body);
+                var runIds = Value(runForm, "ids").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                await WriteJsonAsync(stream, await _backend.RunBackupsAsync(runIds, Value(runForm, "binary") == "1"));
+                break;
+            case "/api/backup/zip":
+                if (!IsHttps) { await HttpsRequired(stream); break; }
+                if (_backend.GetBackupZip() is { } zip)
+                    await WriteAsync(stream, 200, zip.ContentType, zip.Bytes,
+                        $"Content-Disposition: attachment; filename=\"{HeaderFileName(zip.FileName)}\"");
+                else
+                    await WriteAsync(stream, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("404 no backup run yet"));
+                break;
+            case "/api/update/targets":
+                if (!IsHttps) { await HttpsRequired(stream); break; }
+                await WriteJsonAsync(stream, _backend.GetUpdateTargets());
+                break;
+            case "/api/update/check":
+                if (!IsPost(req.Method)) { await MethodNotAllowed(stream); break; }
+                // The whole update assistant is HTTPS-only, the read-only check included – it talks to
+                // the devices with their stored logins, and the page it belongs to is gated anyway.
+                if (!IsHttps) { await HttpsRequired(stream); break; }
+                await WriteJsonAsync(stream, await _backend.CheckDeviceUpdateAsync(QueryValue(req.Query, "id") ?? ""));
+                break;
+            case "/api/update/install":
+                if (!IsPost(req.Method)) { await MethodNotAllowed(stream); break; }
+                // State-changing (the device reboots): an HTTP man-in-the-middle must not be able to
+                // trigger it.
+                if (!IsHttps) { await HttpsRequired(stream); break; }
+                await WriteJsonAsync(stream, await _backend.InstallDeviceUpdateAsync(QueryValue(req.Query, "id") ?? ""));
                 break;
             case "/api/scan":
                 if (!IsPost(req.Method)) { await MethodNotAllowed(stream); break; }
@@ -308,6 +349,29 @@ public sealed class WebServer : IDisposable
 
     private static Task MethodNotAllowed(Stream s) =>
         WriteAsync(s, 405, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("405 Method Not Allowed"));
+
+    /// <summary>The one answer every backup/update-assistant endpoint gives over plain HTTP.</summary>
+    private static Task HttpsRequired(Stream s) =>
+        WriteAsync(s, 403, "application/json; charset=utf-8",
+            Encoding.UTF8.GetBytes("{\"ok\":false,\"message\":\"HTTPS is required for this action.\"}"));
+
+    /// <summary>A filename safe to drop into a <c>Content-Disposition</c> header value. ⚠️ Defence in
+    /// depth: the names actually reaching here already come from <see cref="TikMan.Core.Storage.BackupNaming"/>
+    /// (which strips quotes and control chars) or a timestamped constant, so nothing hostile gets this far
+    /// today. But a header built by string interpolation is one careless upstream change away from CR/LF or
+    /// quote injection – a device named with an embedded <c>"\r\nSet-Cookie: …</c> would split the response.
+    /// So the header value is reduced to a conservative charset regardless of source; anything else becomes
+    /// '_'. The full, faithful name still lives inside the ZIP entries / the file itself.</summary>
+    private static string HeaderFileName(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return "backup";
+        var sb = new StringBuilder(name.Length);
+        foreach (var c in name)
+            sb.Append(c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9'
+                       or '.' or '-' or '_' or ' ' or '(' or ')' ? c : '_');
+        var safe = sb.ToString().Trim();
+        return safe.Length == 0 ? "backup" : safe;
+    }
 
     // ---- responses ----
 

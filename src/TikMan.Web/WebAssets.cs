@@ -109,6 +109,11 @@ internal static class WebAssets
   #heattable td.hcell { text-align:center; color:#141414; border-radius:4px; font-variant-numeric:tabular-nums; }
   #heattable td.hblank { background:rgba(128,128,128,0.12); border-radius:4px; }
   #heattable th.hfill, #heattable td.hfill { width:100%; }
+  /* Backup/update assistants: outcome colours + the checkbox column kept narrow. */
+  td.okk { color:#2e7d32; } td.bad { color:#c62828; } td.warn { color:#b26a00; }
+  th.selcol { width:26px; }
+  .asstnote { padding:0 18px 8px; }
+  .mapbar label { display:inline-flex; align-items:center; gap:6px; }
   .seg { background:var(--card); color:var(--fg); border:1px solid var(--line); padding:6px 12px; font-size:13px; }
   .seg.on { background:var(--accent); color:#fff; border-color:var(--accent); }
   #mapRefresh { background:var(--card); color:var(--fg); border:1px solid var(--line); padding:6px 11px; }
@@ -153,6 +158,8 @@ internal static class WebAssets
   <button id="tabIpv6" class="tab">IPv6</button>
   <button id="tabDist" class="tab">IP distribution</button>
   <button id="tabTopo" class="tab">Topology</button>
+  <button id="tabBackup" class="tab">Backup</button>
+  <button id="tabUpdate" class="tab">Update</button>
   <button id="tabHeat" class="tab">Heat map</button>
 </div>
 <div id="devicesView">
@@ -216,6 +223,43 @@ internal static class WebAssets
   </div>
   <div class="heatwrap"><table id="heattable"></table></div>
   <div class="empty" id="heatempty" hidden>No devices with temperature sensors and a saved login. Set a login on MikroTik devices in the desktop app.</div>
+</div>
+<!-- Batch backup assistant, mirroring the desktop app's Backup tab: pick devices, run, download one ZIP. -->
+<div id="backupView" hidden>
+  <div class="mapbar">
+    <button id="bkRun">▶ Run backup</button>
+    <label class="muted"><input type="checkbox" id="bkBinary"> also binary .backup (MikroTik)</label>
+    <button id="bkAll">All</button>
+    <button id="bkNone">None</button>
+    <span class="muted" id="bkstatus"></span>
+  </div>
+  <div class="muted asstnote" id="bkhttp" hidden>🔒 HTTPS is required to run backups (the exports contain device secrets) — enable HTTPS in the desktop app's web settings.</div>
+  <div class="wrap">
+    <table>
+      <thead><tr><th class="selcol"></th><th>Name</th><th>IPv4</th><th>Model</th><th>Binary</th><th>Result</th></tr></thead>
+      <tbody id="bkrows"></tbody>
+    </table>
+    <div class="empty" id="bkempty" hidden>No backup-capable devices — a config backup needs a saved login (MikroTik, Zyxel, TP-Link, Ubiquiti).</div>
+  </div>
+</div>
+<!-- Batch update assistant: check fills installed/latest in parallel, install runs strictly one by one. -->
+<div id="updateView" hidden>
+  <div class="mapbar">
+    <button id="upCheck">🔎 Check for updates</button>
+    <button id="upInstall">▶ Install selected</button>
+    <button id="upAll">All</button>
+    <button id="upNone">None</button>
+    <span class="muted" id="upstatus"></span>
+  </div>
+  <div class="muted asstnote" id="uphttp" hidden>🔒 HTTPS is required for the update assistant — enable HTTPS in the desktop app's web settings.</div>
+  <div class="muted asstnote">⚠ Installing an update reboots the device.</div>
+  <div class="wrap">
+    <table>
+      <thead><tr><th class="selcol"></th><th>Name</th><th>IPv4</th><th>Model</th><th>Installed</th><th>Latest</th><th>Status</th></tr></thead>
+      <tbody id="uprows"></tbody>
+    </table>
+    <div class="empty" id="upempty" hidden>No update-capable devices — the update install needs a MikroTik with a saved login.</div>
+  </div>
 </div>
 <div class="modal" id="modal" hidden>
   <div class="sheet">
@@ -388,7 +432,14 @@ function renderIpv6(){
     <td class="muted">${esc(r.uptime)}</td>
     <td>${esc(r.status)}</td></tr>`).join("");
 }
-function esc(s){ return (s||"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+// ⚠️ Escapes ALL of & < > " ' ` – not only the four that today's sinks strictly need. Every value that
+// reaches innerHTML/SVG here is device-controlled (names via mDNS/DHCP/SNMP, models, the UPnP friendly
+// name – all attacker-spoofable), so this is the one chokepoint that stops a device called
+// "<img src=x onerror=…>" from running script in the dashboard. The extra ' and ` cost nothing and mean
+// a value dropped into a single-quoted or backtick attribute by a later edit can't break out either –
+// the historical XSS footgun is "someone used single quotes and esc didn't cover them".
+function esc(s){ return (s||"").replace(/[&<>"'`]/g,c=>(
+  {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c])); }
 
 // One place decides whether TikMan is reachable, so the red bar can't disagree with itself between the two
 // pollers. Any successful fetch clears it; any failed one raises it.
@@ -601,17 +652,163 @@ function showView(v){
   $("#ipv6View").hidden    = v !== "ipv6";
   $("#mapView").hidden     = v !== "dist" && v !== "topo";
   $("#heatView").hidden    = v !== "heat";
+  $("#backupView").hidden  = v !== "backup";
+  $("#updateView").hidden  = v !== "update";
   $("#tabIpv4").classList.toggle("on", v === "ipv4");
   $("#tabIpv6").classList.toggle("on", v === "ipv6");
   $("#tabDist").classList.toggle("on", v === "dist");
   $("#tabTopo").classList.toggle("on", v === "topo");
   $("#tabHeat").classList.toggle("on", v === "heat");
+  $("#tabBackup").classList.toggle("on", v === "backup");
+  $("#tabUpdate").classList.toggle("on", v === "update");
   if(v === "ipv6") loadIpv6();
   if(v === "heat") loadHeat();
+  if(v === "backup") loadBackup();
+  if(v === "update") loadUpdate();
   if(v === "dist" || v === "topo"){
     const wantPhysical = v === "topo";
     if(wantPhysical !== mapPhysical || !mapLoaded){ mapPhysical = wantPhysical; loadMap(); }
   }
+}
+
+// ---- Backup assistant -------------------------------------------------------------------------
+// Mirrors the desktop assistant: select devices, run in order, three-valued outcome per device
+// (saved / partial / failed), and all produced files come back as ONE zip download.
+let bkTargets = [], bkResults = {}, bkSel = new Set();
+async function loadBackup(){
+  // The WHOLE assistant is HTTPS-only (the server refuses every one of its endpoints over HTTP):
+  // over plain HTTP the tab shows only the hint – no table, no buttons.
+  $("#bkhttp").hidden = secure;
+  $("#bkRun").disabled = !secure;
+  if(!secure){
+    bkTargets = []; bkResults = {}; bkSel = new Set();
+    $("#bkrows").innerHTML = ""; $("#bkempty").hidden = true; $("#bkstatus").textContent = "";
+    return;
+  }
+  try { bkTargets = await j("/api/backup/targets"); } catch(e){ $("#bkstatus").textContent = "failed to load"; return; }
+  bkSel = new Set(bkTargets.map(t=>t.id));           // everything preselected, like the desktop assistant
+  bkResults = {};
+  $("#bkempty").hidden = bkTargets.length > 0;
+  $("#bkstatus").textContent = "";
+  renderBackup();
+}
+function renderBackup(){
+  $("#bkrows").innerHTML = bkTargets.map(t=>{
+    const r = bkResults[t.id];
+    const res = !r ? "" : !r.ok ? "✗ " + esc(r.message)
+      : r.partial ? "◐ " + esc(r.message)
+      : "✓ " + esc((r.files||[]).join(", "));
+    const cls = !r ? "" : !r.ok ? "bad" : r.partial ? "warn" : "okk";
+    return `<tr><td><input type="checkbox" class="bksel" data-id="${esc(t.id)}" ${bkSel.has(t.id)?"checked":""}></td>
+      <td>${esc(t.name)}</td><td class="muted">${esc(t.ip)}</td><td>${esc(t.model)}</td>
+      <td class="muted">${t.canBinary ? "yes" : ""}</td><td class="${cls}">${res}</td></tr>`;
+  }).join("");
+}
+async function runBackups(){
+  const ids = [...bkSel];
+  if(!ids.length){ $("#bkstatus").textContent = "nothing selected"; return; }
+  $("#bkRun").disabled = true;
+  $("#bkstatus").textContent = "running " + ids.length + " backup(s)… (one device at a time)";
+  try{
+    const r = await fetch("/api/backup/run", { method:"POST",
+      headers:{ "Content-Type":"application/x-www-form-urlencoded" },
+      body: "ids=" + encodeURIComponent(ids.join(",")) + "&binary=" + ($("#bkBinary").checked ? "1" : "0") });
+    if(!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    bkResults = {};
+    for(const row of (d.rows||[])) bkResults[row.id] = row;
+    renderBackup();
+    const okc = (d.rows||[]).filter(x=>x.ok && !x.partial).length,
+          pc  = (d.rows||[]).filter(x=>x.partial).length,
+          fc  = (d.rows||[]).filter(x=>!x.ok).length;
+    $("#bkstatus").textContent = okc + " saved" + (pc ? ", " + pc + " partial" : "") + (fc ? ", " + fc + " failed" : "");
+    if(d.hasZip) location.href = "/api/backup/zip";   // one download with every produced file
+  } catch(e){ $("#bkstatus").textContent = "run failed"; }
+  finally { $("#bkRun").disabled = !secure; }
+}
+
+// ---- Update assistant -------------------------------------------------------------------------
+// Check queries the devices in parallel (bounded) and preselects the updatable ones; install runs
+// strictly one device at a time, after an explicit confirm – each install reboots the device.
+let upTargets = [], upState = {}, upSel = new Set();
+async function loadUpdate(){
+  $("#uphttp").hidden = secure;
+  $("#upInstall").disabled = !secure;
+  $("#upCheck").disabled = !secure;
+  if(!secure){
+    upTargets = []; upState = {}; upSel = new Set();
+    $("#uprows").innerHTML = ""; $("#upempty").hidden = true; $("#upstatus").textContent = "";
+    return;
+  }
+  try { upTargets = await j("/api/update/targets"); } catch(e){ $("#upstatus").textContent = "failed to load"; return; }
+  upSel = new Set(upTargets.map(t=>t.id));
+  upState = {};
+  for(const t of upTargets)
+    upState[t.id] = { installed:t.installed, latest:t.latest, avail:t.updateAvailable, note:"" };
+  $("#upempty").hidden = upTargets.length > 0;
+  $("#upstatus").textContent = "";
+  renderUpdate();
+}
+function renderUpdate(){
+  $("#uprows").innerHTML = upTargets.map(t=>{
+    const s = upState[t.id] || {};
+    const cls = s.note && s.note.startsWith("✗") ? "bad" : s.avail ? "okk" : "";
+    return `<tr><td><input type="checkbox" class="upsel" data-id="${esc(t.id)}" ${upSel.has(t.id)?"checked":""}></td>
+      <td>${esc(t.name)}</td><td class="muted">${esc(t.ip)}</td><td>${esc(t.model)}</td>
+      <td>${esc(s.installed||"")}</td><td>${esc(s.latest||"")}</td><td class="${cls}">${esc(s.note || (s.avail ? "update available" : ""))}</td></tr>`;
+  }).join("");
+}
+async function checkUpdates(){
+  const ids = [...upSel];
+  if(!ids.length){ $("#upstatus").textContent = "nothing selected"; return; }
+  $("#upCheck").disabled = true;
+  let done = 0;
+  $("#upstatus").textContent = "checking 0/" + ids.length + "…";
+  // A small worker pool: parallel like the desktop assistant, but bounded so a dozen devices don't
+  // get hammered at once.
+  const queue = [...ids];
+  async function worker(){
+    for(;;){
+      const id = queue.shift();
+      if(id === undefined) return;
+      try{
+        const r = await fetch("/api/update/check?id=" + encodeURIComponent(id), { method:"POST" });
+        const d = r.ok ? await r.json() : { ok:false, message:"HTTP " + r.status };
+        const s = upState[id] || (upState[id] = {});
+        if(d.ok){ s.installed = d.installed; s.latest = d.latest; s.avail = d.updateAvailable; s.note = ""; }
+        else { s.note = "✗ " + (d.message || "no answer"); }
+      } catch(e){ if(upState[id]) upState[id].note = "✗ check failed"; }
+      done++;
+      $("#upstatus").textContent = "checking " + done + "/" + ids.length + "…";
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  // Preselect what can actually be updated – the same nudge the desktop assistant gives.
+  upSel = new Set(upTargets.filter(t => upState[t.id] && upState[t.id].avail).map(t=>t.id));
+  renderUpdate();
+  const n = upSel.size;
+  $("#upstatus").textContent = n ? n + " update(s) available – selected" : "everything up to date";
+  $("#upCheck").disabled = false;
+}
+async function installUpdates(){
+  const ids = [...upSel];
+  if(!ids.length){ $("#upstatus").textContent = "nothing selected"; return; }
+  if(!confirm("Install updates on " + ids.length + " device(s)?\n\nEach device REBOOTS to install. They are updated one at a time.")) return;
+  $("#upInstall").disabled = true; $("#upCheck").disabled = true;
+  let n = 0;
+  for(const id of ids){                              // strictly serial, like the desktop assistant
+    n++;
+    $("#upstatus").textContent = "installing " + n + "/" + ids.length + "…";
+    const s = upState[id] || (upState[id] = {});
+    try{
+      const r = await fetch("/api/update/install?id=" + encodeURIComponent(id), { method:"POST" });
+      const d = r.ok ? await r.json() : { ok:false, message:"HTTP " + r.status };
+      s.note = d.ok ? "▶ " + d.message : "✗ " + d.message;
+    } catch(e){ s.note = "✗ install failed"; }
+    renderUpdate();
+  }
+  $("#upstatus").textContent = "done — devices reboot and come back on their own";
+  $("#upInstall").disabled = !secure; $("#upCheck").disabled = false;
 }
 
 // The heat map: a per-device SSH read, coloured server-side (blue→green→red) in the chosen unit. The table
@@ -661,8 +858,26 @@ $("#tabIpv6").onclick = ()=> showView("ipv6");
 $("#tabDist").onclick = ()=> showView("dist");
 $("#tabTopo").onclick = ()=> showView("topo");
 $("#tabHeat").onclick = ()=> showView("heat");
+$("#tabBackup").onclick = ()=> showView("backup");
+$("#tabUpdate").onclick = ()=> showView("update");
 $("#mapRefresh").onclick = loadMap;
 $("#heatRefresh").onclick = loadHeat;
+// Assistant wiring: selection sets survive re-renders (a re-render rebuilds the checkboxes).
+$("#bkrows").addEventListener("change", e=>{
+  const c = e.target.closest(".bksel"); if(!c) return;
+  if(c.checked) bkSel.add(c.dataset.id); else bkSel.delete(c.dataset.id);
+});
+$("#uprows").addEventListener("change", e=>{
+  const c = e.target.closest(".upsel"); if(!c) return;
+  if(c.checked) upSel.add(c.dataset.id); else upSel.delete(c.dataset.id);
+});
+$("#bkAll").onclick  = ()=>{ bkSel = new Set(bkTargets.map(t=>t.id)); renderBackup(); };
+$("#bkNone").onclick = ()=>{ bkSel = new Set(); renderBackup(); };
+$("#upAll").onclick  = ()=>{ upSel = new Set(upTargets.map(t=>t.id)); renderUpdate(); };
+$("#upNone").onclick = ()=>{ upSel = new Set(); renderUpdate(); };
+$("#bkRun").onclick = runBackups;
+$("#upCheck").onclick = checkUpdates;
+$("#upInstall").onclick = installUpdates;
 
 document.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{
   const k=th.dataset.k; if(sortKey===k) sortDir*=-1; else {sortKey=k; sortDir=1;} render();

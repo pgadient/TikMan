@@ -14,6 +14,13 @@ namespace TikMan.Core.Discovery;
 /// downloads a .cfg, and that .cfg <i>is</i> the running-config TikMan already fetches over SSH.</param>
 public enum SupportLevel { No, NotAvailable, Planned, Partial, Yes }
 
+/// <summary>Row-level badge: is this vendor's connector being built RIGHT NOW, or queued for later?
+/// <para>Two different promises. <see cref="WorkInProgress"/> says "the dots change soon – someone is on
+/// it". <see cref="FutureWork"/> says "on the list, waiting for a test device – detected today, managed
+/// later". Folding both into one badge made a queued vendor look actively worked on, which is the wrong
+/// expectation to set.</para></summary>
+public enum VendorRowStatus { None, WorkInProgress, FutureWork }
+
 /// <summary>One row of the vendor support matrix.
 ///
 /// <para>Two kinds of column, deliberately kept apart. <b>Protocols</b> (<see cref="Rest"/>,
@@ -30,10 +37,11 @@ public enum SupportLevel { No, NotAvailable, Planned, Partial, Yes }
 /// <param name="Models">Which of its devices this row covers ("RouterOS v7", "JetStream switches").
 /// Kept as its own field rather than folded into the vendor string in brackets, so the view can show the
 /// manufacturer as the heading and the models quietly underneath it.</param>
-/// <param name="WorkInProgress">This vendor is actively being built out – what the dots show is today's
-/// state, not the finished picture. ⚠️ A property of the ROW, not of a cell: "we are working on this
-/// vendor" is a different statement from "this particular feature is missing", and folding it into the
-/// cells would make a half-finished connector look like a set of deliberate decisions.</param>
+/// <param name="Status">Row badge – actively being built out (<see cref="VendorRowStatus.WorkInProgress"/>)
+/// or queued for when a test device is available (<see cref="VendorRowStatus.FutureWork"/>). ⚠️ A property
+/// of the ROW, not of a cell: "we are working on this vendor" is a different statement from "this
+/// particular feature is missing", and folding it into the cells would make a half-finished connector look
+/// like a set of deliberate decisions.</param>
 public sealed record VendorSupportRow(
     string Vendor,
     string Models,
@@ -48,7 +56,12 @@ public sealed record VendorSupportRow(
     SupportLevel Updates,
     SupportLevel Topology,
     SupportLevel Logs,
-    bool WorkInProgress = false);
+    // Heat map: CPU/board + SFP-module temperatures. Implemented for MikroTik (RouterOS exposes its
+    // sensors over the CLI: /system/health + per-port monitor). Planned elsewhere – managed switches and
+    // firewalls generally have thermal sensors reachable over their CLI (e.g. Zyxel `show hardware-monitor`),
+    // it just isn't wired up yet; a row proven to expose none becomes NotAvailable when that is measured.
+    SupportLevel HeatMap,
+    VendorRowStatus Status = VendorRowStatus.None);
 
 /// <summary>The single source of truth for "which vendor supports what", shown to the user in the support
 /// matrix. It lives in Core so the GUI, the web UI and the docs can't drift apart.
@@ -58,11 +71,11 @@ public static class VendorSupport
 {
     public static IReadOnlyList<VendorSupportRow> Rows { get; } = new[]
     {
-        //                                                     REST   SSH    SNMP  |  Mon    Cfg    Full   Upd    Topo   Logs
+        //                                                     REST   SSH    SNMP  |  Mon    Cfg    Full   Upd    Topo   Logs   Heat
         new VendorSupportRow("MikroTik", "RouterOS v7",
             SupportLevel.Yes, SupportLevel.Yes, SupportLevel.Yes,
             SupportLevel.Yes, SupportLevel.Yes, SupportLevel.Yes, SupportLevel.Yes, SupportLevel.Yes,
-            SupportLevel.Yes),
+            SupportLevel.Yes, SupportLevel.Yes),
 
         // ⚠️ Updates deliberately No, not "not implemented yet": pushing firmware to a switch is the one
         // action that can leave a device unreachable, so TikMan opens the vendor's download page instead of
@@ -84,7 +97,7 @@ public static class VendorSupport
             // (measured below), and the web interface's own "backup" download is a .cfg whose contents are
             // exactly the running-config TikMan already saves. There is no richer artefact to fetch.
             SupportLevel.Yes, SupportLevel.Yes, SupportLevel.NotAvailable, SupportLevel.No, SupportLevel.Yes,
-            SupportLevel.Yes),
+            SupportLevel.Yes, SupportLevel.Planned),
 
         // ⚠️ Zyxel is split by OPERATING SYSTEM, not by device role. The OS is what decides the CLI
         // dialect, so it is what decides whether a connector works – a switch and a firewall running the
@@ -121,7 +134,7 @@ public static class VendorSupport
         new VendorSupportRow("Zyxel · ZyNOS", "GS / XGS switches\n(GS2200, GS1920, XGS1930 verified)",
             SupportLevel.NotAvailable, SupportLevel.Yes, SupportLevel.Yes,
             SupportLevel.Yes, SupportLevel.Yes, SupportLevel.NotAvailable, SupportLevel.No,
-            SupportLevel.Yes, SupportLevel.Yes),
+            SupportLevel.Yes, SupportLevel.Yes, SupportLevel.Planned),
 
         // ⚠️ PROVEN against a real USG FLEX 500 on ZLD V5.39, and no longer work-in-progress. Identification,
         // monitoring, config backup AND logs all read over the ZLD SSH CLI. ZLD is its own dialect – no "show
@@ -150,13 +163,18 @@ public static class VendorSupport
         new VendorSupportRow("Zyxel · ZLD", "ZyWALL / USG / USG FLEX firewalls\n(USG FLEX 500 verified)",
             SupportLevel.NotAvailable, SupportLevel.Yes, SupportLevel.No,
             SupportLevel.Yes, SupportLevel.Yes, SupportLevel.NotAvailable, SupportLevel.No,
-            SupportLevel.Yes, SupportLevel.Yes),
+            SupportLevel.Yes, SupportLevel.Yes, SupportLevel.Planned),
 
         new VendorSupportRow("Zyxel · uOS", "Nebula devices\n(USG FLEX H, current switches and APs)",
-            // Identified over ZON and the web fingerprint; the CLI connector is what is being built.
-            SupportLevel.NotAvailable, SupportLevel.Partial, SupportLevel.Partial,
-            SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned, SupportLevel.No,
-            SupportLevel.Partial, SupportLevel.Planned, WorkInProgress: true),
+            // Identified over ZON and the web fingerprint; the CLI connector is what is being built, so
+            // SSH/SNMP and the features that will ride on them are Planned rather than Partial – "partly
+            // works" overstated a connector that is not talking to these boxes yet.
+            // Full backup: NotAvailable is the EXPECTED answer (like ZyNOS/ZLD/TP-Link/UniFi, the config
+            // is very likely the whole backup) – ⚠️ verify against a real uOS device when the connector
+            // lands, and correct here if it does offer a binary artefact after all.
+            SupportLevel.NotAvailable, SupportLevel.Planned, SupportLevel.Planned,
+            SupportLevel.Planned, SupportLevel.Planned, SupportLevel.NotAvailable, SupportLevel.No,
+            SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned, VendorRowStatus.WorkInProgress),
 
         // ⚠️ Identified WITHOUT a login two ways: the subnet sweep finds it (it pings) and the Ubiquiti OUI
         // names the maker, AND the UDP-10001 discovery – measured directly against a real USW-Lite-16-PoE
@@ -175,25 +193,26 @@ public static class VendorSupport
         new VendorSupportRow("Ubiquiti · UniFi", "UniFi switches / APs / gateways\n(USW-Lite-16-PoE + UAP-HD verified)",
             SupportLevel.NotAvailable, SupportLevel.Yes, SupportLevel.No,
             SupportLevel.Yes, SupportLevel.Yes, SupportLevel.NotAvailable, SupportLevel.No,
-            SupportLevel.Yes, SupportLevel.Yes),
+            SupportLevel.Yes, SupportLevel.Yes, SupportLevel.Planned),
 
         // ⚠️ Roadmap entries – detected today (OUI + classifier), but no management connector yet, so every
-        // capability is Planned and the row is flagged work-in-progress. Kept in the matrix on purpose: it is
+        // capability is Planned. Badged FUTURE WORK, not work-in-progress: nobody is building these right
+        // now – they wait for a test device (user: "bi Glägäheit"). Kept in the matrix on purpose: it is
         // the honest "we see these, support is coming" signal rather than pretending they don't exist.
         new VendorSupportRow("Aruba (HPE)", "Switches (CX / OS-CX) and APs\n(discovery only – support planned)",
             SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned,
             SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned,
-            SupportLevel.Planned, SupportLevel.Planned, WorkInProgress: true),
+            SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned, VendorRowStatus.FutureWork),
 
         new VendorSupportRow("Netgear", "Managed / smart switches\n(discovery only – support planned)",
             SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned,
             SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned,
-            SupportLevel.Planned, SupportLevel.Planned, WorkInProgress: true),
+            SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned, VendorRowStatus.FutureWork),
 
         new VendorSupportRow("Cisco", "Switches (Catalyst / IOS, Meraki)\n(discovery only – support planned)",
             SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned,
             SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned,
-            SupportLevel.Planned, SupportLevel.Planned, WorkInProgress: true),
+            SupportLevel.Planned, SupportLevel.Planned, SupportLevel.Planned, VendorRowStatus.FutureWork),
     };
 
     /// <summary>True when TikMan can only reach this vendor's devices over SSH, so a credentials dialog

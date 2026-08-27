@@ -34,9 +34,13 @@ public sealed class MatrixRow
     public string Vendor => _row.Vendor;
     public string Models => _row.Models;
 
-    /// <summary>Shows the "work in progress" badge – the dots are today's state, not the plan.</summary>
-    public bool WorkInProgress => _row.WorkInProgress;
-    public string WorkInProgressText => LocalizationManager.T("Av_MatrixWip");
+    /// <summary>Row badge: "work in progress" (actively built) or "future work" (queued for a test
+    /// device) – two different promises, so two different labels and tooltips.</summary>
+    public bool HasBadge => _row.Status != VendorRowStatus.None;
+    public string BadgeText => LocalizationManager.T(
+        _row.Status == VendorRowStatus.FutureWork ? "Av_MatrixFuture" : "Av_MatrixWip");
+    public string BadgeTip => LocalizationManager.T(
+        _row.Status == VendorRowStatus.FutureWork ? "Av_MatrixFutureTip" : "Av_MatrixWipTip");
 
     // Protocols: which transport this vendor's data can actually come over.
     public MatrixCell Rest => Cell(_row.Rest);
@@ -50,6 +54,7 @@ public sealed class MatrixRow
     public MatrixCell Updates => Cell(_row.Updates);
     public MatrixCell Topology => Cell(_row.Topology);
     public MatrixCell Logs => Cell(_row.Logs);
+    public MatrixCell HeatMap => Cell(_row.HeatMap);
 
     private static MatrixCell Cell(SupportLevel level) => new(level);
 }

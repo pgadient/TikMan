@@ -3,7 +3,7 @@
         xmlns:loc="using:TikMan.App.Avalonia"
         x:Class="TikMan.App.Avalonia.VendorMatrixWindow"
         x:CompileBindings="False"
-        Width="1180" Height="595"
+        Width="1280" Height="595"
         WindowStartupLocation="CenterOwner"
         Icon="/Assets/tikman.png"
         Title="{loc:Loc Av_MatrixTitle}">
@@ -121,18 +121,19 @@
                                 <TextBlock Text="{Binding Vendor}" />
                                 <TextBlock Text="{Binding Models}" Opacity="0.6" FontSize="11"
                                            TextWrapping="Wrap" />
-                                <!-- Says the row is still being built, so a thin line of dots is not
-                                     mistaken for a finished set of decisions.
+                                <!-- Row badge ("work in progress" or "future work"), so a thin line of
+                                     dots is not mistaken for a finished set of decisions. Text + tooltip
+                                     come from the row, which knows which of the two promises it makes.
                                      ⚠️ Its own line, and HorizontalAlignment=Left so it stays badge-sized.
                                      Beside the vendor name it forced the column to be as wide as the
                                      longest name PLUS the badge, on every row - including the rows that
                                      have no badge at all. Stacked, the column only has to fit the text. -->
-                                <Border IsVisible="{Binding WorkInProgress}" CornerRadius="3"
+                                <Border IsVisible="{Binding HasBadge}" CornerRadius="3"
                                         Padding="5,1" Margin="0,3,0,0" HorizontalAlignment="Left"
                                         Background="{DynamicResource HintBrush}"
                                         BorderBrush="{DynamicResource HintBorderBrush}" BorderThickness="1"
-                                        ToolTip.Tip="{loc:Loc Av_MatrixWipTip}">
-                                    <TextBlock Text="{Binding WorkInProgressText}" FontSize="10"
+                                        ToolTip.Tip="{Binding BadgeTip}">
+                                    <TextBlock Text="{Binding BadgeText}" FontSize="10"
                                                FontWeight="SemiBold"
                                                Foreground="{DynamicResource HintInkBrush}" />
                                 </Border>
@@ -266,6 +267,22 @@
                                 <Ellipse Width="11" Height="11" Fill="{Binding Logs.Colour}" IsVisible="{Binding Logs.IsDot}" />
                                 <Ellipse Width="11" Height="11" Fill="Transparent" Stroke="{Binding Logs.Colour}" StrokeThickness="1.6" IsVisible="{Binding Logs.IsPlanned}" />
                                 <TextBlock Text="&#x2013;" Opacity="0.45" FontSize="13" IsVisible="{Binding Logs.IsNotAvailable}" />
+                            </Panel>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <!-- Heat map: temperature sensors read over the CLI – MikroTik-only. Header reuses the
+                     heat-map tab's own title key, so the column and the tab always carry the same name. -->
+                <DataGridTemplateColumn Width="100">
+                    <DataGridTemplateColumn.Header>
+                        <TextBlock Text="{loc:Loc Av_HeatTitle}" HorizontalAlignment="Stretch" TextAlignment="Center" TextWrapping="Wrap" FontSize="12" />
+                    </DataGridTemplateColumn.Header>
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Panel HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip.Tip="{Binding HeatMap.Tip}">
+                                <Ellipse Width="11" Height="11" Fill="{Binding HeatMap.Colour}" IsVisible="{Binding HeatMap.IsDot}" />
+                                <Ellipse Width="11" Height="11" Fill="Transparent" Stroke="{Binding HeatMap.Colour}" StrokeThickness="1.6" IsVisible="{Binding HeatMap.IsPlanned}" />
+                                <TextBlock Text="&#x2013;" Opacity="0.45" FontSize="13" IsVisible="{Binding HeatMap.IsNotAvailable}" />
                             </Panel>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>

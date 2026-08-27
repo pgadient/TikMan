@@ -127,11 +127,20 @@
 
         <!-- Toolbar: each input carries a small caption so it is obvious what it holds -->
         <StackPanel DockPanel.Dock="Top" Margin="16,10,16,8" Spacing="8">
-          <!-- Both rows in a block that is only as wide as its widest child (the scan row). That is what
-               lets the feedback trio right-align to the Clear button instead of to the window edge. -->
-          <StackPanel x:Name="ToolbarBlock" HorizontalAlignment="Left" Spacing="8">
+          <!-- Toolbar layout (progressive packing, WireToolbarLayout): the scan row is always here; when the
+               window is wide enough the contact trio moves up to its RIGHT (same height), and with even more
+               room the filter bar moves up to the right of the trio. Packed left, never spread – each group
+               only moves up when it actually fits, so nothing can clip. Otherwise it stays STACKED (contacts
+               under the scan row, the filter bar below the banner) – the pre-2.3.11 look. -->
+          <StackPanel x:Name="ToolbarHost" HorizontalAlignment="Left" Spacing="8">
+            <!-- Row 1: scan controls, plus contacts/filter once they are pulled up. A 5-column grid
+                 (Auto,*,Auto,*,Auto) so the two star columns are equal gaps and the last packed group
+                 right-aligns with the credentials banner below; code sets the grid Width (full when packed,
+                 auto when only the scan row) and each group's column per state. Bottom-aligned so the
+                 controls line up with the scan-row buttons (scan is taller: it carries the field captions). -->
+            <Grid x:Name="WideRow" ColumnDefinitions="Auto,*,Auto,*,Auto">
             <!-- Scan controls: the button leads, then what it acts on. -->
-            <StackPanel Orientation="Horizontal" Spacing="10">
+            <StackPanel x:Name="ScanGroup" Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Bottom">
                 <!-- One button, two verbs: Scan when idle, Stop while a sweep runs. It used to be disabled
                      during a scan, which left no way to abort a long /21 sweep at all. -->
                 <Button Click="OnScanClick"
@@ -190,13 +199,13 @@
                     </Button>
                 </StackPanel>
             </StackPanel>
+            </Grid>
 
-            <!-- Feedback trio on its own row: they are one topic (reaching the developer), so they stay a
-                 group rather than being spread across the width, which would read as three unrelated
-                 actions. The row break alone separates them from the scan controls above.
-                 Each keeps its own pastel; the ink stays dark grey in both themes because these sit on a
-                 mid-tone fill, unlike the other buttons which follow GlyphBrush. -->
-            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" Margin="0,2,0,0"
+            <!-- Feedback trio. Stacked home: their own row under the scan controls, right-aligned to Clear.
+                 When there is horizontal room they are pulled up into WideRow to the right of the scan row
+                 instead (same button height, so they line up). One group either way. -->
+            <Panel x:Name="ContactNarrowHost">
+            <StackPanel x:Name="ContactGroup" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,2,0,0"
                         IsVisible="{Binding ShowContactButtons}">
                     <Button Click="OnReportProblem" ToolTip.Tip="{loc:Loc Av_ReportTip}"
                             Background="{DynamicResource ReportBrush}"
@@ -226,81 +235,9 @@
                         </StackPanel>
                     </Button>
             </StackPanel>
+            </Panel>
           </StackPanel>
 
-            <!-- Scan progress: the labelled bar plus the discovery protocols underneath it. Shown only
-                 while a scan runs – when it ends the whole block disappears rather than sitting at 100 %.
-                 ⚠️ Pinned to the toolbar's width, so the bar ends exactly under the Clear button rather
-                 than running to the window edge. Width, not MaxWidth: it should fill that span even when
-                 the window is wider. -->
-            <StackPanel IsVisible="{Binding ShowProgress}" Margin="0,2,0,0" Spacing="5"
-                        HorizontalAlignment="Left" Width="{Binding #ToolbarBlock.Bounds.Width}">
-                <DockPanel>
-                    <!-- ⚠️ Fixed width. The label alternates between "Discovery" and "Meta data retrieval",
-                         and letting it size to its content would resize the bar mid-scan – the bar would
-                         visibly jump the moment the second pass began. -->
-                    <TextBlock DockPanel.Dock="Left" Text="{Binding MainPhase.Label}"
-                               Width="132"
-                               FontSize="12" Opacity="0.8" VerticalAlignment="Center" Margin="0,0,10,0" />
-                    <!-- ⚠️ The combined progress, not the phase's own: this is ONE bar running 0 → 100 %
-                         across the whole scan (65 % sweep + 10 % protocols = 75 % discovery, then 25 %
-                         metas). Binding the phase's own progress made it restart from zero when the meta
-                         pass began. The label still switches – the bar does not. -->
-                    <ProgressBar Height="5" Minimum="0" Maximum="1"
-                                 Value="{Binding ScanProgress}"
-                                 IsIndeterminate="{Binding ScanIndeterminate}"
-                                 Foreground="{Binding ScanProgressBrush}"
-                                 VerticalAlignment="Center" />
-                </DockPanel>
-
-                <ItemsControl ItemsSource="{Binding Phases}">
-                <ItemsControl.Styles>
-                    <!-- The pulse: running (green) and waiting (red) dots breathe, so "in progress" and
-                         "queued" are visibly alive against the steady tick of a finished phase. Keyed on a
-                         class rather than the state directly, so the same animation serves both colours.
-                         ⚠️ Only works because the PhaseVm items are updated in place (see RefreshPhases) –
-                         recreated items restart the animation on every refresh and never visibly pulse. -->
-                    <Style Selector="TextBlock.pulse">
-                        <Style.Animations>
-                            <Animation Duration="0:0:1.2" IterationCount="INFINITE">
-                                <KeyFrame Cue="0%"><Setter Property="Opacity" Value="1" /></KeyFrame>
-                                <KeyFrame Cue="50%"><Setter Property="Opacity" Value="0.25" /></KeyFrame>
-                                <KeyFrame Cue="100%"><Setter Property="Opacity" Value="1" /></KeyFrame>
-                            </Animation>
-                        </Style.Animations>
-                    </Style>
-                </ItemsControl.Styles>
-                <!-- One row, equal columns: the four protocols carry the same weight, so they get the same
-                     share of the width instead of bunching up on the left. -->
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
-                            <TextBlock Text="{Binding Glyph}" Foreground="{Binding Colour}" FontSize="12"
-                                       Classes.pulse="{Binding Pulses}"
-                                       VerticalAlignment="Center" />
-                            <TextBlock Text="{Binding Label}" FontSize="12" Opacity="0.8"
-                                       VerticalAlignment="Center" />
-                        </StackPanel>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
-
-            <!-- The targeted re-read after saving a login (or "rescan devices"): its own bar, below the
-                 scan's, shown only while it runs. ⚠️ Outside the ShowProgress block above – a re-read is
-                 normally triggered when no scan is running at all, and inside that block it would have been
-                 invisible in exactly the case it exists for. -->
-            <DockPanel IsVisible="{Binding RescanRunning}" Margin="0,4,0,0"
-                       HorizontalAlignment="Left" Width="{Binding #ToolbarBlock.Bounds.Width}">
-                <TextBlock DockPanel.Dock="Left" Text="{loc:Loc Av_RescanProgress}"
-                           Width="132" FontSize="12" Opacity="0.8"
-                           VerticalAlignment="Center" Margin="0,0,10,0" />
-                <ProgressBar Height="5" Minimum="0" Maximum="1" Value="{Binding RescanProgress}"
-                             VerticalAlignment="Center" />
-            </DockPanel>
         </StackPanel>
 
         <!-- Gentle hint while no device has credentials – disappears as soon as one has.
@@ -312,8 +249,11 @@
              background, so it is unconditionally hit-testable; the handlers translate the pointer into the
              text block's coordinates and hit-test the character position there (IsOnBannerLink). Putting the
              handlers on the TextBlock itself kept failing quietly – this way the events cannot not arrive. -->
-        <Border DockPanel.Dock="Top" Margin="16,0,16,8" Padding="12,10" CornerRadius="8"
-                HorizontalAlignment="Left" MaxWidth="{Binding #ToolbarBlock.Bounds.Width}"
+        <!-- ⚠️ HorizontalAlignment + MaxWidth are set in code (ApplyToolbarLayout): narrow → left-aligned,
+             capped to the scan row's width (the pre-2.3.11 look); wide → stretched full width under the
+             three-group row. Not bound here, because the wide case needs MaxWidth cleared, which a binding
+             can't toggle cleanly. -->
+        <Border x:Name="NoLoginBanner" DockPanel.Dock="Top" Margin="16,0,16,8" Padding="12,10" CornerRadius="8"
                 Background="{DynamicResource HintBrush}" BorderBrush="{DynamicResource HintBorderBrush}"
                 BorderThickness="1" IsVisible="{Binding ShowNoLoginBanner}"
                 PointerPressed="OnBannerClick" PointerMoved="OnBannerHover">
@@ -368,6 +308,81 @@
                 </TextBlock>
             </DockPanel>
         </Border>
+
+        <!-- Scan progress + the discovery-protocol row: moved BELOW the credentials banner and made FULL
+             WIDTH (they used to sit above it, pinned to the scan-row width). The bar runs 0→100 % across the
+             whole scan; the protocol row shows each discovery source. Shown only while a scan runs. -->
+        <!-- ⚠️ Banded background (a soft grey ground, no border – DiscoveryFillBrush): the progress bar and the
+             discovery-protocol row belong together, so they share ONE shaded box. A bit of breathing room above
+             and below so it reads as its own band, not glued to the banner or the list. A border was too loud.
+             ⚠️ The band gently "breathes" while a scan runs: an overlay (DiscoveryPulseBrush, a hair off the
+             ground colour) fades its opacity in and out over a 2 s cycle. Opacity (not colour) is animated so
+             the effect is theme-aware – the pulse brush is a DynamicResource per theme. The band is only shown
+             while ShowProgress is true, so the pulse is visible exactly while working. -->
+        <Border DockPanel.Dock="Top" IsVisible="{Binding ShowProgress}" Margin="16,8,16,12"
+                Background="{DynamicResource DiscoveryFillBrush}" CornerRadius="7" ClipToBounds="True">
+            <Grid>
+                <Border Name="DiscoveryPulse" Background="{DynamicResource DiscoveryPulseBrush}" Opacity="0">
+                    <Border.Styles>
+                        <Style Selector="Border#DiscoveryPulse">
+                            <Style.Animations>
+                                <Animation Duration="0:0:2" IterationCount="INFINITE" Easing="SineEaseInOut">
+                                    <KeyFrame Cue="0%"><Setter Property="Opacity" Value="0" /></KeyFrame>
+                                    <KeyFrame Cue="50%"><Setter Property="Opacity" Value="0.55" /></KeyFrame>
+                                    <KeyFrame Cue="100%"><Setter Property="Opacity" Value="0" /></KeyFrame>
+                                </Animation>
+                            </Style.Animations>
+                        </Style>
+                    </Border.Styles>
+                </Border>
+            <StackPanel Spacing="7" Margin="12,9">
+            <DockPanel>
+                <!-- ⚠️ Fixed-width label. It alternates between "Discovery" and "Meta data retrieval"; letting
+                     it size to content would resize the bar mid-scan. -->
+                <TextBlock DockPanel.Dock="Left" Text="{Binding MainPhase.Label}" Width="132"
+                           FontSize="12" Opacity="0.8" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <ProgressBar Height="5" Minimum="0" Maximum="1" Value="{Binding ScanProgress}"
+                             IsIndeterminate="{Binding ScanIndeterminate}"
+                             Foreground="{Binding ScanProgressBrush}" VerticalAlignment="Center" />
+            </DockPanel>
+            <ItemsControl ItemsSource="{Binding Phases}">
+                <ItemsControl.Styles>
+                    <Style Selector="TextBlock.pulse">
+                        <Style.Animations>
+                            <Animation Duration="0:0:1.2" IterationCount="INFINITE">
+                                <KeyFrame Cue="0%"><Setter Property="Opacity" Value="1" /></KeyFrame>
+                                <KeyFrame Cue="50%"><Setter Property="Opacity" Value="0.25" /></KeyFrame>
+                                <KeyFrame Cue="100%"><Setter Property="Opacity" Value="1" /></KeyFrame>
+                            </Animation>
+                        </Style.Animations>
+                    </Style>
+                </ItemsControl.Styles>
+                <!-- One row, equal columns across the FULL width. -->
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                            <TextBlock Text="{Binding Glyph}" Foreground="{Binding Colour}" FontSize="12"
+                                       Classes.pulse="{Binding Pulses}" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Label}" FontSize="12" Opacity="0.8" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- The targeted re-read after saving a login: its own bar (full width too), shown only while it
+             runs. Outside the ShowProgress block – a re-read usually happens with no scan running. -->
+        <DockPanel DockPanel.Dock="Top" IsVisible="{Binding RescanRunning}" Margin="16,0,16,8">
+            <TextBlock DockPanel.Dock="Left" Text="{loc:Loc Av_RescanProgress}" Width="132"
+                       FontSize="12" Opacity="0.8" VerticalAlignment="Center" Margin="0,0,10,0" />
+            <ProgressBar Height="5" Minimum="0" Maximum="1" Value="{Binding RescanProgress}"
+                         VerticalAlignment="Center" />
+        </DockPanel>
 
         <!-- The activity ticker that used to sit here is gone. It never carried anything the rest of the
              window did not already say better: the progress bar shows how far a scan is, the phase row
@@ -647,8 +662,15 @@
             </Thumb.Template>
         </Thumb>
 
-        <!-- Filter + scan options: above the tabs, so they stay put whichever view is open. -->
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="14" Margin="16,4,16,12">
+        <!-- Filter + scan options. Natural home here (below the banner, above the tabs); when the window is
+             wide enough, code-behind lifts FilterGroup up into the toolbar row as the third group and this
+             host collapses to nothing. The margin lives on the host so the lifted group carries none. -->
+        <Panel x:Name="FilterNarrowHost" DockPanel.Dock="Top" Margin="16,4,16,12">
+        <!-- ⚠️ HorizontalAlignment=Left is REQUIRED, not cosmetic. A horizontal StackPanel defaults to
+             Stretch, so inside this full-width host FilterGroup filled the whole window – and the toolbar's
+             fit test then read its width as ~2500 instead of its ~560 of content, so the wide row never
+             fit and never engaged. Left makes its Bounds equal its content. -->
+        <StackPanel x:Name="FilterGroup" Orientation="Horizontal" Spacing="14" HorizontalAlignment="Left" VerticalAlignment="Bottom">
             <!-- How the list itself is operated (multi-select, drag-select, what the orange row means).
                  Leads the toolbar because it explains the thing below it, not the control beside it.
                  Switchable off: once you know it, a permanent hint is just clutter.
@@ -656,8 +678,10 @@
                  so the pointer passes straight through the glyph and the tooltip never opens – it looks like
                  the tooltip was never set. (WPF hit-tests the glyph itself, which is why this worked there.)
                  The border also gives the pointer a slightly larger target than the glyph outline. -->
+            <!-- ⚠️ Nudged up ~3 px: the glyph's own vertical metrics sit it a hair low against the filter
+                 label and checkboxes beside it. -->
             <Border Background="Transparent" Padding="2,0" Cursor="Help" VerticalAlignment="Center"
-                    IsVisible="{Binding ShowListInfo}" ToolTip.Tip="{loc:Loc List_InfoTip}">
+                    Margin="0,-3,0,0" IsVisible="{Binding ShowListInfo}" ToolTip.Tip="{loc:Loc List_InfoTip}">
                 <TextBlock Text="ⓘ" FontSize="17" Foreground="#2266CC" FontWeight="Bold" />
             </Border>
             <!-- The filter rule ("every entered word must match") stays on the box itself – it is read while
@@ -685,6 +709,7 @@
                  The detail-pane switch used to sit here too – it is now a chevron directly above the pane,
                  which is where the thing it opens actually appears. -->
         </StackPanel>
+        </Panel>
 
         <TabControl x:Name="Tabs" Margin="16,0,16,0" SelectionChanged="OnTabChanged">
             <!-- IPv4 device list -->
@@ -1004,19 +1029,12 @@
                                                   Padding="0" FontSize="12" CornerRadius="3"
                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
                                                   HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                                  Cursor="Hand">
-                                        <!-- ⚠️ Same trap as the detail-pane chevron: a local Content would
-                                             outrank the :checked setter and the sign would never change
-                                             from + to −. Both states are styles. -->
-                                        <ToggleButton.Styles>
-                                            <Style Selector="ToggleButton">
-                                                <Setter Property="Content" Value="+" />
-                                            </Style>
-                                            <Style Selector="ToggleButton:checked">
-                                                <Setter Property="Content" Value="−" />
-                                            </Style>
-                                        </ToggleButton.Styles>
-                                    </ToggleButton>
+                                                  Cursor="Hand" />
+                                    <!-- ⚠️ Look + content (+/−, grey plate, dark bold sign) come from the shared
+                                         "DataGrid DataGridCell ToggleButton" style in App.axaml, so both grids
+                                         match and the sign stays visible on the blue selected row. No inline
+                                         Content here: a local Content would outrank the style's :checked setter
+                                         and the sign would never flip from + to −. -->
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -1086,7 +1104,7 @@
                         <DataGridTextColumn Header="{loc:Loc Col_Name}" Binding="{Binding Name}" Width="Auto" MinWidth="140" MaxWidth="900" />
                         <!-- The owner's manually-set DHCP lease comment (their own label). Distinct from Name, which
                              prefers an actively-identified name; this is the human note kept alongside it. -->
-                        <DataGridTextColumn Header="{loc:Loc Col_Comment}" Binding="{Binding Comment}" Width="Auto" MinWidth="120" MaxWidth="900" />
+                        <DataGridTextColumn Header="{loc:Loc Col_Comment}" Binding="{Binding Comment}" Width="Auto" MinWidth="120" MaxWidth="900" Tag="rich" />
                         <DataGridTextColumn Header="IPv4" Binding="{Binding Ip}" Width="Auto" MinWidth="110" MaxWidth="900"
                                             CustomSortComparer="{x:Static loc:Ipv4Comparer.Instance}" />
                         <DataGridTextColumn Header="IPv6" Binding="{Binding Ipv6Summary}" Width="Auto" MinWidth="120" MaxWidth="900" />
@@ -1200,10 +1218,10 @@
                              repeats what Version already shows, and the update one repeats Latest. Two columns
                              of duplicate text is worse than none. -->
                         <!-- Monitoring: filled only for RouterOS devices with a stored login, blank otherwise. -->
-                        <DataGridTextColumn Header="{loc:Loc Col_Cpu}" Binding="{Binding Cpu}" Width="Auto" />
-                        <DataGridTextColumn Header="{loc:Loc Col_Ram}" Binding="{Binding Memory}" Width="Auto" />
-                        <DataGridTextColumn Header="{loc:Loc Col_Uptime}" Binding="{Binding Uptime}" Width="Auto" />
-                        <DataGridTextColumn Header="{loc:Loc St_Online}" Binding="{Binding Status}" Width="Auto" />
+                        <DataGridTextColumn Header="{loc:Loc Col_Cpu}" Binding="{Binding Cpu}" Width="Auto" Tag="rich" />
+                        <DataGridTextColumn Header="{loc:Loc Col_Ram}" Binding="{Binding Memory}" Width="Auto" Tag="rich" />
+                        <DataGridTextColumn Header="{loc:Loc Col_Uptime}" Binding="{Binding Uptime}" Width="Auto" Tag="rich" />
+                        <DataGridTextColumn Header="{loc:Loc St_Online}" Binding="{Binding Status}" Width="Auto" Tag="rich" />
                     </DataGrid.Columns>
                 </DataGrid>
             </TabItem>
@@ -1349,16 +1367,9 @@
                                                   Padding="0" FontSize="12" CornerRadius="3"
                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
                                                   HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                                  Cursor="Hand">
-                                        <ToggleButton.Styles>
-                                            <Style Selector="ToggleButton">
-                                                <Setter Property="Content" Value="+" />
-                                            </Style>
-                                            <Style Selector="ToggleButton:checked">
-                                                <Setter Property="Content" Value="−" />
-                                            </Style>
-                                        </ToggleButton.Styles>
-                                    </ToggleButton>
+                                                  Cursor="Hand" />
+                                    <!-- Look + content from the shared "DataGrid DataGridCell ToggleButton"
+                                         style in App.axaml (see the IPv4 grid). -->
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -1468,10 +1479,10 @@
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
                         <!-- Installed/Update release dropped here too – duplicates of Version and Latest. -->
-                        <DataGridTextColumn Header="{loc:Loc Col_Cpu}" Binding="{Binding Cpu}" Width="Auto" />
-                        <DataGridTextColumn Header="{loc:Loc Col_Ram}" Binding="{Binding Memory}" Width="Auto" />
-                        <DataGridTextColumn Header="{loc:Loc Col_Uptime}" Binding="{Binding Uptime}" Width="Auto" />
-                        <DataGridTextColumn Header="{loc:Loc St_Online}" Binding="{Binding Status}" Width="Auto" />
+                        <DataGridTextColumn Header="{loc:Loc Col_Cpu}" Binding="{Binding Cpu}" Width="Auto" Tag="rich" />
+                        <DataGridTextColumn Header="{loc:Loc Col_Ram}" Binding="{Binding Memory}" Width="Auto" Tag="rich" />
+                        <DataGridTextColumn Header="{loc:Loc Col_Uptime}" Binding="{Binding Uptime}" Width="Auto" Tag="rich" />
+                        <DataGridTextColumn Header="{loc:Loc St_Online}" Binding="{Binding Status}" Width="Auto" Tag="rich" />
                     </DataGrid.Columns>
                 </DataGrid>
             </TabItem>

@@ -113,6 +113,7 @@ public partial class MainWindow : Window
         _themeLightItem = this.FindControl<MenuItem>("ThemeLightItem");
         _themeDarkItem = this.FindControl<MenuItem>("ThemeDarkItem");
         _deviceGrid = this.FindControl<DataGrid>("DeviceGrid")!;
+        WireToolbarLayout();
         WireFocusKeeper();
         WireDragSelect(_deviceGrid);
         WireColumnResize(_deviceGrid);
@@ -928,6 +929,170 @@ public partial class MainWindow : Window
     // several expanded rows felt broken. The binding applies before the row's first measure; the details
     // margin sits on an inner panel so collapsed rows reserve no height (the historic strip).
 
+    // ---- responsive toolbar (progressive packing) -------------------------------------------------------
+    // The scan controls always live on row 1 (WideRow). Depending on the window width, two more groups pull
+    // up onto that row to the RIGHT of the scan controls, packed left (NOT spread), so nothing can ever clip:
+    //   state 0 – contacts stacked under the scan row, filter bar below the banner (the pre-2.3.11 look)
+    //   state 1 – contacts pulled up beside the scan row; filter still below the banner
+    //   state 2 – contacts AND the filter bar pulled up beside the scan row
+    // A group only moves up when it actually fits (its real width + a gap), so a too-narrow window just keeps
+    // it stacked. Available width is read from Tabs (a true full-width element); the toolbar host itself only
+    // ever measures the scan row. The credentials banner stays full width in every state (the user's wish).
+    private StackPanel? _toolbarHost;
+    private global::Avalonia.Controls.Grid? _wideRow;
+    private global::Avalonia.Controls.Panel? _contactNarrowHost, _filterNarrowHost;
+    private Control? _scanGroup, _contactGroup, _filterGroup;
+    private Border? _noLoginBanner;
+    private int _toolbarState = -1;          // -1 = not applied yet
+    private int _cappedState = int.MaxValue;  // states >= this overflowed at _cappedAvail; don't re-enter them
+    private double _cappedAvail;              // the width at which _cappedState was found to overflow
+    private bool _applyingToolbar;
+    private const double ToolbarPackGap = 16;   // smallest gap kept between packed groups when deciding to grow
+    private const double ToolbarSlack = 24;     // must fit with this much to spare (and hysteresis on the way out)
+
+    private void WireToolbarLayout()
+    {
+        _toolbarHost = this.FindControl<StackPanel>("ToolbarHost");
+        _wideRow = this.FindControl<global::Avalonia.Controls.Grid>("WideRow");
+        _contactNarrowHost = this.FindControl<global::Avalonia.Controls.Panel>("ContactNarrowHost");
+        _filterNarrowHost = this.FindControl<global::Avalonia.Controls.Panel>("FilterNarrowHost");
+        _scanGroup = this.FindControl<Control>("ScanGroup");
+        _contactGroup = this.FindControl<Control>("ContactGroup");
+        _filterGroup = this.FindControl<Control>("FilterGroup");
+        _noLoginBanner = this.FindControl<Border>("NoLoginBanner");
+        // The credentials banner spans the full width in every state (asked for, and it reads fine over the list).
+        if (_noLoginBanner is not null)
+        {
+            _noLoginBanner.HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Stretch;
+            _noLoginBanner.MaxWidth = double.PositiveInfinity;
+        }
+        if (_wideRow is null) return;
+        // ⚠️ LayoutUpdated, not a bounds-change handler: the group widths are only real after an arrange pass,
+        // and this re-evaluates after every one. It no-ops unless the target state changed, so it is cheap.
+        this.LayoutUpdated += (_, _) => ApplyToolbarLayout();
+        ApplyToolbarLayout();
+    }
+
+    private void ApplyToolbarLayout()
+    {
+        if (_applyingToolbar || _wideRow is null || _contactNarrowHost is null || _filterNarrowHost is null ||
+            _scanGroup is null || _contactGroup is null || _filterGroup is null)
+            return;
+
+        var avail = _tabs?.Bounds.Width ?? _toolbarHost?.Bounds.Width ?? 0;
+        if (avail <= 0) return;
+
+        // When packed, the toolbar host STRETCHES to the full width so the grid (which fills it) can place
+        // the last group right-aligned with the banner, the two star columns as equal gaps. When only the
+        // scan row shows, the host is content-width (Left) so the stacked contacts still right-align to Clear.
+        // ⚠️ Stretch the HOST, not a code-set Width on the grid: a Width on a Left-aligned host left col 4
+        // arranged but unpainted (the filter bar vanished on ultrawide). Stretching the host gives the grid
+        // real space to render every column.
+        if (_toolbarHost is not null)
+        {
+            var wantAlign = _toolbarState >= 1
+                ? global::Avalonia.Layout.HorizontalAlignment.Stretch
+                : global::Avalonia.Layout.HorizontalAlignment.Left;
+            if (_toolbarHost.HorizontalAlignment != wantAlign)
+            {
+                _applyingToolbar = true; _toolbarHost.HorizontalAlignment = wantAlign; _applyingToolbar = false;
+            }
+        }
+
+        // ⚠️ Corrective, from the REAL rendered group widths (accurate in the grid's Auto columns), not an
+        // estimate: if the packed groups no longer fit the width, drop one – and remember that this state
+        // overflows at this width so the predictive grow below can't immediately re-add it (which would
+        // oscillate). The cap lifts once the window grows meaningfully wider. This is what makes the packing
+        // robust despite group widths being hard to predict (button padding, localized labels, Scan↔Stop).
+        if (avail > _cappedAvail + 40) _cappedState = int.MaxValue;
+        var scanW = _scanGroup.Bounds.Width;
+        var contactW = _contactGroup.IsVisible ? _contactGroup.Bounds.Width : 0;
+        var filterW = _filterGroup.Bounds.Width;
+        var packedNeed = scanW
+                         + (_toolbarState >= 1 ? contactW + ToolbarPackGap : 0)
+                         + (_toolbarState >= 2 ? filterW + ToolbarPackGap : 0);
+        if (_toolbarState >= 1 && packedNeed > avail - 2)
+        {
+            _cappedState = _toolbarState;
+            _cappedAvail = avail;
+            SetToolbarState(_toolbarState - 1);
+            return;
+        }
+
+        var target = DecideToolbarState(avail, scanW, contactW, filterW, _toolbarState);
+        if (target < 0) return;                               // not laid out yet
+        if (target >= _cappedState) target = _cappedState - 1; // never grow into a state known to overflow here
+        ApplyMinimumWidth();                                  // scan/filter widths are real here
+        if (target == _toolbarState) return;                  // nothing changed
+        SetToolbarState(target);
+    }
+
+    /// <summary>How many groups fit on the scan row: 0 (all stacked), 1 (contacts up), 2 (contacts + filter
+    /// up). -1 means "can't tell yet" (nothing laid out). A group is only pulled up when it fits with
+    /// <see cref="ToolbarSlack"/> to spare; the same slack is the hysteresis on the way back down, so a
+    /// resize parked on a boundary does not flip-flop. (The corrective step is the real safety net.)</summary>
+    public static int DecideToolbarState(double avail, double scanW, double contactW, double filterW, int current)
+    {
+        if (avail <= 0 || scanW <= 0 || filterW <= 0) return -1;
+        // ⚠️ State 1 (contacts up, filter still stacked) only makes sense when the contact buttons are
+        // actually shown. With them switched off (contactW == 0) it would pull nothing visible up yet still
+        // stretch the row to full width – which is exactly the "empty spacer at narrow widths" the user saw.
+        // So when they are hidden, skip state 1: stay stacked until the FILTER itself fits, then go to 2.
+        var haveContacts = contactW > 0;
+        var needFilter = scanW + ToolbarPackGap + (haveContacts ? contactW + ToolbarPackGap : 0) + filterW;
+        var needContacts = scanW + ToolbarPackGap + contactW;
+        if (avail >= needFilter + (current >= 2 ? -ToolbarSlack : ToolbarSlack)) return 2;
+        if (haveContacts && avail >= needContacts + (current >= 1 ? -ToolbarSlack : ToolbarSlack)) return 1;
+        return 0;
+    }
+
+    /// <summary>Places the trio and the filter bar for the given state. Packed groups go into WideRow's
+    /// columns (scan col 0, then the last packed group in col 4 so it right-aligns with the banner, with an
+    /// equal star gap on each side); unpacked ones return to their stacked homes.</summary>
+    private void SetToolbarState(int state)
+    {
+        if (_wideRow is null || _contactNarrowHost is null || _filterNarrowHost is null ||
+            _contactGroup is null || _filterGroup is null) return;
+        _applyingToolbar = true;
+        try
+        {
+            _wideRow.Children.Remove(_contactGroup);
+            _wideRow.Children.Remove(_filterGroup);
+            _contactNarrowHost.Children.Remove(_contactGroup);
+            _filterNarrowHost.Children.Remove(_filterGroup);
+
+            if (state >= 2)
+            {
+                // scan | * | contacts | * | filter  – even gaps, filter right-aligned with the banner.
+                global::Avalonia.Controls.Grid.SetColumn(_contactGroup, 2);
+                global::Avalonia.Controls.Grid.SetColumn(_filterGroup, 4);
+                _wideRow.Children.Add(_contactGroup);
+                _wideRow.Children.Add(_filterGroup);
+                _contactNarrowHost.IsVisible = false;
+                _filterNarrowHost.IsVisible = false;
+            }
+            else if (state == 1)
+            {
+                // scan | * | contacts  – contacts right-aligned with the banner; filter stays stacked.
+                global::Avalonia.Controls.Grid.SetColumn(_contactGroup, 4);
+                _wideRow.Children.Add(_contactGroup);
+                _contactNarrowHost.IsVisible = false;
+                _filterNarrowHost.Children.Add(_filterGroup);
+                _filterNarrowHost.IsVisible = true;
+            }
+            else
+            {
+                _contactNarrowHost.Children.Add(_contactGroup);
+                _contactNarrowHost.IsVisible = true;
+                _filterNarrowHost.Children.Add(_filterGroup);
+                _filterNarrowHost.IsVisible = true;
+            }
+
+            _toolbarState = state;
+        }
+        finally { _applyingToolbar = false; }
+    }
+
     /// <summary>Maps the IPv6 selection back to devices, so the detail pane and every device action keep
     /// working from this view – the rows are addresses, but the actions are about devices.
     ///
@@ -953,16 +1118,24 @@ public partial class MainWindow : Window
     /// layout pass, when Bounds are real, and again whenever the language changes.</para></summary>
     private void ApplyMinimumWidth()
     {
-        if (this.FindControl<StackPanel>("ToolbarBlock") is not { } toolbar) return;
+        // ⚠️ Based on the two rows that DON'T scroll and must never clip: the scan controls and the filter
+        // bar (the device grid scrolls horizontally, so it imposes no minimum). Their content widths are
+        // stable regardless of the toolbar's packed/stacked state (they sit in Auto slots), so the minimum
+        // does not balloon to the full width when the groups pack onto one row.
+        // ⚠️ Uses ScanGroup/FilterGroup – NOT the old "ToolbarBlock", which no longer exists (renamed with
+        // the responsive-toolbar rework); the stale lookup returned early and left the window with no minimum
+        // at all, so it could be dragged narrow enough to clip the toolbar.
+        var scan = (_scanGroup ?? this.FindControl<Control>("ScanGroup"))?.Bounds.Width ?? 0;
+        var filter = (_filterGroup ?? this.FindControl<Control>("FilterGroup"))?.Bounds.Width ?? 0;
+        var content = Math.Max(scan, filter);
+        if (content <= 0) return;   // not laid out yet – called again from the toolbar's layout pass
 
-        var content = toolbar.Bounds.Width;
-        if (content <= 0) return;   // not laid out yet – called again later
-
-        // The 16 px margin the toolbar carries on each side, plus the window chrome the content never gets.
+        // The 16 px margin each row carries on each side, plus the window chrome the content never gets.
         var chrome = Math.Max(0, Width - (this.FindControl<DockPanel>("RootPanel")?.Bounds.Width ?? Width));
-        var wanted = content + 32 + chrome;
+        var wanted = Math.Ceiling(Math.Max(560, content + 32 + chrome));
 
-        MinWidth = Math.Max(900, Math.Ceiling(wanted));
+        if (Math.Abs(MinWidth - wanted) < 1) return;   // no change – avoid a layout churn loop
+        MinWidth = wanted;
         if (Width < MinWidth) Width = MinWidth;
         // Never force the window wider/taller than the screen it is on (see ClampToScreen): a minimum beyond
         // the work area pushes window edges – and the scrollbars that live there – off-screen.

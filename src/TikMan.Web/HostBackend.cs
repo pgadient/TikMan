@@ -112,45 +112,115 @@ public sealed class HostBackend : IWebBackend
 
     public async Task<BackupResult> MakeBackupAsync(string id, bool full)
     {
-        var d = _fleet.RawDevice(id);
-        if (d is null) return BackupResult.Fail("device gone");
-        if (d.EncryptedPassword.Length == 0) return BackupResult.Fail("no stored login");
-        var password = CredentialProtector.Unprotect(d.EncryptedPassword);
-        if (password.Length == 0) return BackupResult.Fail("no stored login");
+        // Delegated to the fleet, which knows every vendor dialect (RouterOS /export, Zyxel switch CLI,
+        // ZLD firewall, TP-Link JetStream, UniFi config bundle). This used to carry its own copy of the
+        // export logic and silently stayed two vendors behind. Bytes can hold secrets – never logged.
+        var data = full ? await _fleet.FullBackupAsync(id).ConfigureAwait(false)
+                        : await _fleet.BackupConfigAsync(id).ConfigureAwait(false);
+        if (!data.Ok) return BackupResult.Fail(data.Message);
+        var contentType = data.FileName.EndsWith(".rsc", StringComparison.OrdinalIgnoreCase)
+                       || data.FileName.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase)
+                       || data.FileName.EndsWith(".conf", StringComparison.OrdinalIgnoreCase)
+            ? "text/plain; charset=utf-8" : "application/octet-stream";
+        return new BackupResult(true, "", data.FileName, contentType, data.Bytes);
+    }
 
-        try
+    // ---- batch backup / update assistants -------------------------------------------------------
+
+    /// <summary>The ZIP built by the last batch run. One slot, newest wins – the dashboard downloads it
+    /// right after the run it just triggered. ⚠️ The bytes can hold device secrets; never logged.</summary>
+    private BackupResult? _lastBackupZip;
+
+    public IReadOnlyList<BackupTargetDto> GetBackupTargets() =>
+        _fleet.Snapshot().Where(s => s.CanConfigBackup)
+            .Select(s => new BackupTargetDto(s.Id, s.Name, s.Ip, s.Model, s.CanFullBackup))
+            .ToList();
+
+    public async Task<BackupRunDto> RunBackupsAsync(IReadOnlyList<string> ids, bool alsoBinary)
+    {
+        var rows = new List<BackupRunRowDto>();
+        using var zipStream = new MemoryStream();
+        var fileCount = 0;
+        using (var zip = new System.IO.Compression.ZipArchive(zipStream,
+                   System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
         {
-            if (full)
+            // Sequential like the desktop assistant: parallel SSH against a dozen devices at once is
+            // exactly the burst that trips rate limits, and the log stays readable in run order.
+            foreach (var id in ids)
             {
-                if (!FleetService.IsMikroTik(d)) return BackupResult.Fail("binary backup is MikroTik-only");
-                var tmp = Path.Combine(Path.GetTempPath(), "tikman-" + Guid.NewGuid().ToString("N") + ".backup");
-                try
-                {
-                    await BackupService.DownloadFullBackupAsync(d, password, BackupMethod.Auto, d.SshPort, tmp);
-                    var bytes = await File.ReadAllBytesAsync(tmp);
-                    var name = BackupNaming.SuggestFileName(d.Name, FleetService.Model(d), d.Host, DateTime.Now).Replace(".rsc", ".backup");
-                    return new BackupResult(true, "", name, "application/octet-stream", bytes);
-                }
-                finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
-            }
+                var s = _fleet.SnapshotOf(id);
+                var name = s?.Name is { Length: > 0 } n ? n : (s?.Ip ?? id);
+                var files = new List<string>();
 
-            // Config export: Zyxel switch over its SSH CLI, RouterOS over /export (SSH). Never logged.
-            string? config; string ext;
-            if (FleetService.IsZyxelSwitch(d))
-            {
-                config = await ZyxelSsh.GetRunningConfigAsync(d.Host, d.SshPort, d.Username, password);
-                ext = ".cfg";
+                var config = await _fleet.BackupConfigAsync(id).ConfigureAwait(false);
+                if (config.Ok) { AddZipEntry(zip, config.FileName, config.Bytes, files); fileCount++; }
+
+                var wantBinary = alsoBinary && s?.CanFullBackup == true;
+                var binaryOk = false; var binaryMsg = "";
+                if (config.Ok && wantBinary)
+                {
+                    var bin = await _fleet.FullBackupAsync(id).ConfigureAwait(false);
+                    binaryOk = bin.Ok;
+                    binaryMsg = bin.Message;
+                    if (bin.Ok) { AddZipEntry(zip, bin.FileName, bin.Bytes, files); fileCount++; }
+                }
+
+                // Same three-valued outcome as the desktop assistant: saved / partial (config yes,
+                // binary no) / failed. A partial is a success for the part that matters most.
+                rows.Add(!config.Ok
+                    ? new BackupRunRowDto(id, name, false, false, config.Message, files)
+                    : wantBinary && !binaryOk
+                        ? new BackupRunRowDto(id, name, true, true,
+                            "config saved; binary backup failed: " + binaryMsg, files)
+                        : new BackupRunRowDto(id, name, true, false, "", files));
             }
-            else
-            {
-                config = await SshConfigExport.GetAsync(d.Host, d.SshPort, d.Username, password);
-                ext = ".rsc";
-            }
-            if (config is null) return BackupResult.Fail("config export failed (SSH)");
-            var fn = BackupNaming.SuggestFileName(d.Name, FleetService.Model(d), d.Host, DateTime.Now, ext);
-            return new BackupResult(true, "", fn, "text/plain; charset=utf-8", System.Text.Encoding.UTF8.GetBytes(config));
         }
-        catch (Exception ex) { return BackupResult.Fail("backup failed: " + ex.Message); }
+
+        if (fileCount > 0)
+        {
+            var zipName = $"TikMan-backups-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
+            _lastBackupZip = new BackupResult(true, "", zipName, "application/zip", zipStream.ToArray());
+            return new BackupRunDto(rows, zipName, true);
+        }
+        _lastBackupZip = null;
+        return new BackupRunDto(rows, "", false);
+    }
+
+    /// <summary>Adds one produced backup file to the run's ZIP, de-clashing names (two devices can
+    /// suggest the same file name when they share a display name).</summary>
+    private static void AddZipEntry(System.IO.Compression.ZipArchive zip, string fileName, byte[] bytes,
+        List<string> files)
+    {
+        var name = fileName;
+        var n = 1;
+        while (zip.GetEntry(name) is not null)
+            name = Path.GetFileNameWithoutExtension(fileName) + $" ({++n})" + Path.GetExtension(fileName);
+        var entry = zip.CreateEntry(name, System.IO.Compression.CompressionLevel.Optimal);
+        using var es = entry.Open();
+        es.Write(bytes, 0, bytes.Length);
+        files.Add(name);
+    }
+
+    public BackupResult? GetBackupZip() => _lastBackupZip;
+
+    public IReadOnlyList<UpdateTargetDto> GetUpdateTargets() =>
+        _fleet.Snapshot().Where(s => s.CanUpdate)
+            .Select(s => new UpdateTargetDto(s.Id, s.Name, s.Ip, s.Model,
+                s.Firmware, s.LatestVersion, s.UpdateAvailable))
+            .ToList();
+
+    public async Task<UpdateCheckDto> CheckDeviceUpdateAsync(string id)
+    {
+        var info = await _fleet.CheckUpdateAsync(id).ConfigureAwait(false);
+        return info is null
+            ? new UpdateCheckDto(false, "", "", false, "no answer (login, transport, or not a MikroTik)")
+            : new UpdateCheckDto(true, info.InstalledVersion, info.LatestVersion, info.UpdateAvailable, "");
+    }
+
+    public async Task<ActionResult> InstallDeviceUpdateAsync(string id)
+    {
+        var ok = await _fleet.InstallUpdateAsync(id).ConfigureAwait(false);
+        return new ActionResult(ok, ok ? "install started – the device reboots" : "install could not be started");
     }
 
     // ---- SSH terminal / VNC ---------------------------------------------------------------------
