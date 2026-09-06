@@ -45,6 +45,12 @@ public partial class UpdateAllView : UserControl
     /// a device that is already writing its firmware is how you brick one.</summary>
     private CancellationTokenSource? _cancel;
 
+    /// <summary>True while a check or install is in flight. A tab switch back to this view must NOT Reload()
+    /// then – Reload rebuilds _rows, and the running batch (which snapshotted the old rows) would keep
+    /// updating detached objects while the grid shows fresh, empty ones, so the run looks like it restarted.
+    /// Only "check for updates" / "install" and their cancellation change the run; a tab flick never does.</summary>
+    public bool IsBusy => _cancel is not null;
+
     public UpdateAllView()
     {
         AvaloniaXamlLoader.Load(this);
@@ -104,6 +110,7 @@ public partial class UpdateAllView : UserControl
                 row.Installed = old.Installed; row.Latest = old.Latest;
                 row.Status = old.Status; row.Selected = old.Selected;
                 row.Channel = old.Channel;
+                row.RouterbootCurrent = old.RouterbootCurrent; row.RouterbootUpgrade = old.RouterbootUpgrade;
             }
             _rows.Add(row);
         }
@@ -218,6 +225,10 @@ public partial class UpdateAllView : UserControl
                     {
                         row.Installed = info.InstalledVersion;
                         row.Latest = info.LatestVersion;
+                        row.RouterbootCurrent = info.RouterbootCurrent;
+                        row.RouterbootUpgrade = info.RouterbootUpgrade;
+                        if (info.RouterbootUpgradeAvailable)
+                            Append($"  ⤷ {row.Name}: RouterBOOT {info.RouterbootCurrent} → {info.RouterbootUpgrade} (routerboard upgrade pending)");
                         if (info.UpdateAvailable) { row.Status = "Update available"; row.Selected = true; available++; Append($"● {row.Name}: {info.InstalledVersion} → {info.LatestVersion}"); }
                         else { row.Status = "Up to date"; row.Selected = false; Append($"○ {row.Name}: {info.InstalledVersion} (up to date)"); }
                     }
@@ -384,6 +395,14 @@ public sealed class UpdateRow : INotifyPropertyChanged
 
     private string _latest = "";
     public string Latest { get => _latest; set { _latest = value; Raise(nameof(Latest)); } }
+
+    /// <summary>RouterBOARD boot firmware, filled by a check (RouterOS only; blank on CHR/x86 and non-MikroTik).
+    /// Current = running; Upgrade = what a routerboard upgrade would flash (bundled with the installed OS).</summary>
+    private string _routerbootCurrent = "";
+    public string RouterbootCurrent { get => _routerbootCurrent; set { _routerbootCurrent = value; Raise(nameof(RouterbootCurrent)); } }
+
+    private string _routerbootUpgrade = "";
+    public string RouterbootUpgrade { get => _routerbootUpgrade; set { _routerbootUpgrade = value; Raise(nameof(RouterbootUpgrade)); } }
 
     private string _status = "";
     public string Status { get => _status; set { _status = value; Raise(nameof(Status)); } }

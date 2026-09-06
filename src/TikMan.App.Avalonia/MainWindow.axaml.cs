@@ -1575,11 +1575,15 @@ public partial class MainWindow : Window
         // The detail pane belongs to the device lists only – on the maps/assistants it showed stale device
         // facts under unrelated content. The user's open/closed choice itself is kept (EffectiveShowDetailPane).
         _vm.DetailPaneAllowed = tag is "ipv4" or "ipv6";
-        // The assistants pick up devices found since they were last shown.
-        if (tag == "backups") { _backupView.Reload(); return; }
+        // The assistants pick up devices found since they were last shown. ⚠️ But NOT while a batch is
+        // running: Reload() rebuilds the grid rows, and a check/install in flight snapshotted the old rows,
+        // so reloading detaches the run from the grid (it looks like the check restarted). A tab flick must
+        // never disturb a running check/backup/install – leave the live grid exactly as it is.
+        if (tag == "backups") { if (!_backupView.IsBusy) _backupView.Reload(); return; }
         // Opening the update tab refreshes the list and kicks off a check right away, so the
-        // Installed/Available columns are current without pressing the button (no-op if one is already running).
-        if (tag == "updates") { _updateView.Reload(); _updateView.AutoCheckOnOpen(); return; }
+        // Installed/Available columns are current without pressing the button – unless a check or install is
+        // already running, in which case we touch nothing (the run owns the grid).
+        if (tag == "updates") { if (!_updateView.IsBusy) { _updateView.Reload(); _updateView.AutoCheckOnOpen(); } return; }
         // Opening the heat map reads temperatures (a quick per-device SSH round trip) and colours the grid.
         if (tag == "heat") { _heatView.Reload(); return; }
         if (tag is not "logical" and not "physical") return;

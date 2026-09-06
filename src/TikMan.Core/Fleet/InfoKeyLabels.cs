@@ -38,6 +38,8 @@ public static class InfoKeyLabels
         ["UPnP-Name"] = "Ik_UpnpName",
         ["SMB-Name"] = "Ik_SmbName",
         ["DNS-Name"] = "Ik_DnsName",
+        ["RouterBOOT-Current"] = "Ik_RouterbootCurrent",
+        ["RouterBOOT-Upgrade"] = "Ik_RouterbootUpgrade",
     };
 
     /// <summary>The localised label for an ExtraInfo key, or the key itself when it needs no translation.</summary>

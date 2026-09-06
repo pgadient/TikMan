@@ -91,6 +91,10 @@
                 </DataGridTemplateColumn>
                 <DataGridTextColumn Header="{loc:Loc Av_ColInstalled}" Binding="{Binding Installed}" Width="Auto" IsReadOnly="True" />
                 <DataGridTextColumn Header="{loc:Loc Av_ColAvailable}" Binding="{Binding Latest}" Width="Auto" IsReadOnly="True" />
+                <!-- RouterBOARD boot firmware (RouterOS only): current = running, upgrade = what a routerboard
+                     upgrade would flash. Blank on CHR/x86 and non-MikroTik. -->
+                <DataGridTextColumn Header="{loc:Loc Av_ColRouterbootCurrent}" Binding="{Binding RouterbootCurrent}" Width="Auto" IsReadOnly="True" />
+                <DataGridTextColumn Header="{loc:Loc Av_ColRouterbootUpgrade}" Binding="{Binding RouterbootUpgrade}" Width="Auto" IsReadOnly="True" />
                 <DataGridTextColumn Header="{loc:Loc Av_ColStatus}" Binding="{Binding Status}" Width="2*" IsReadOnly="True" />
             </DataGrid.Columns>
         </DataGrid>

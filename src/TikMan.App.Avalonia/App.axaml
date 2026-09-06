@@ -248,13 +248,6 @@
         <Style Selector="DataGridRow:selected DataGridCell ComboBox TextBlock">
             <Setter Property="Foreground" Value="#101010" />
         </Style>
-        <!-- …and the same for the +/− expander: it sits on its own grey plate, not on the blue, so its sign
-             must stay dark on a selected row too. Without this the "selected cell text = white" rule above
-             turned the − white on the grey plate, where it all but vanished. More specific (names the
-             ToggleButton), so it wins over the generic white. -->
-        <Style Selector="DataGridRow:selected DataGridCell ToggleButton TextBlock">
-            <Setter Property="Foreground" Value="#141414" />
-        </Style>
 
         <!-- ⚠️ Grid selection checkbox: a plain black-on-white box, its own self-contained template, so it is
              clearly visible BOTH on a white row and on the blue selected row. Semi's default check is a pale
@@ -288,42 +281,61 @@
              the checkbox above. Semi's default ToggleButton tinted the sign blue, which all but vanished on
              the blue selected row. A mid-grey plate with a dark, bold +/− reads clearly on a white row AND
              on the blue selection – the same #C9CCD1 plate the row-detail share buttons use. Scoped to
-             ToggleButtons inside a DataGrid cell, so ToggleButtons elsewhere keep the theme. The +/− content
-             lives here too (was inline in the cells), so the two grids stay in step. A self-contained
-             template means the theme's per-state (pointerover/checked) blues have nothing to override. -->
+             ToggleButtons inside a DataGrid cell, so ToggleButtons elsewhere keep the theme. A self-contained
+             template means the theme's per-state (pointerover/checked) blues have nothing to override.
+             ⚠️ The sign is drawn as two Rectangles, NOT a text Content: the theme flips the foreground of
+             *text* inside a selected (and focused) cell to white, and naming the inner TextBlock still lost
+             once the cell also had focus – the + turned white. Rectangles aren't text, so nothing recolours
+             them; the sign stays #141414 on a white row, a selected row, and a focused selected row alike.
+             Unchecked = both bars (+); :checked hides the vertical bar, leaving the horizontal one (−). -->
         <Style Selector="DataGrid DataGridCell ToggleButton">
-            <Setter Property="Content" Value="+" />
-            <Setter Property="Foreground" Value="#141414" />
             <Setter Property="Background" Value="#C9CCD1" />
             <Setter Property="BorderBrush" Value="#8A9099" />
-            <Setter Property="FontWeight" Value="Bold" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <ControlTemplate>
                     <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="1" CornerRadius="{TemplateBinding CornerRadius}">
-                        <ContentPresenter Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Panel Width="11" Height="11" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Rectangle Fill="#141414" Width="9" Height="2"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Rectangle x:Name="ExpanderVert" Fill="#141414" Width="2" Height="9"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Panel>
                     </Border>
                 </ControlTemplate>
             </Setter>
         </Style>
         <Style Selector="DataGrid DataGridCell ToggleButton:pointerover">
             <Setter Property="Background" Value="#B9BEC5" />
-            <Setter Property="Foreground" Value="#141414" />
         </Style>
         <Style Selector="DataGrid DataGridCell ToggleButton:pressed">
             <Setter Property="Background" Value="#A7ACB4" />
-            <Setter Property="Foreground" Value="#141414" />
         </Style>
+        <!-- ⚠️ Keep the grey plate GREY and its border DARK GREY in every state. The theme tints a :checked
+             ToggleButton (an expanded row) and a selected row with its blue accent – on a selected+focused row
+             that blue drowns the plate AND lightens the border into the blue selection. Re-assert BOTH the
+             plate colour and the border for the checked state AND for any selected row (collapsed or expanded),
+             so the sign always reads on its own grey plate with the same dark border as an unselected row. -->
         <Style Selector="DataGrid DataGridCell ToggleButton:checked">
-            <Setter Property="Content" Value="−" />
             <Setter Property="Background" Value="#C9CCD1" />
-            <Setter Property="Foreground" Value="#141414" />
+            <Setter Property="BorderBrush" Value="#8A9099" />
         </Style>
         <Style Selector="DataGrid DataGridCell ToggleButton:checked:pointerover">
             <Setter Property="Background" Value="#B9BEC5" />
-            <Setter Property="Foreground" Value="#141414" />
+            <Setter Property="BorderBrush" Value="#8A9099" />
+        </Style>
+        <Style Selector="DataGridRow:selected DataGridCell ToggleButton">
+            <Setter Property="Background" Value="#C9CCD1" />
+            <Setter Property="BorderBrush" Value="#8A9099" />
+        </Style>
+        <Style Selector="DataGridRow:selected DataGridCell ToggleButton:pointerover">
+            <Setter Property="Background" Value="#B9BEC5" />
+            <Setter Property="BorderBrush" Value="#8A9099" />
+        </Style>
+        <!-- Expanded row: hide the vertical bar so the sign reads as − (minus). -->
+        <Style Selector="DataGrid DataGridCell ToggleButton:checked /template/ Rectangle#ExpanderVert">
+            <Setter Property="IsVisible" Value="False" />
         </Style>
     </Application.Styles>
 

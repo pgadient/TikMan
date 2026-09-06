@@ -266,7 +266,8 @@ public static class RouterOsSsh
         string? channel = null, CancellationToken ct = default)
     {
         var script = (channel is { Length: > 0 } c ? $"/system package update set channel={c}; " : "")
-                   + "/system package update check-for-updates; /system package update print";
+                   + "/system package update check-for-updates; /system package update print; "
+                   + "/system routerboard print";
         var text = await RunAsync(host, port, user, password, script, ct, TimeSpan.FromSeconds(60))
             .ConfigureAwait(false);
         return text is null ? null : ParseUpdate(text);
@@ -307,6 +308,10 @@ public static class RouterOsSsh
             InstalledVersion = Get("installed-version"),
             LatestVersion = Get("latest-version"),
             Status = Get("status"),
+            // From an appended `/system routerboard print` in the same command – its keys don't collide with
+            // the update block's, so the single parse picks up both. Blank on CHR/x86 (no RouterBOARD).
+            RouterbootCurrent = Get("current-firmware"),
+            RouterbootUpgrade = Get("upgrade-firmware"),
         };
     }
 

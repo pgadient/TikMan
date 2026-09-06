@@ -35,6 +35,10 @@ public partial class BackupAllView : UserControl
     /// is always finished.</summary>
     private CancellationTokenSource? _cancel;
 
+    /// <summary>True while a backup run is in flight. A tab switch back must NOT Reload() then – it would
+    /// rebuild _rows under the running batch (which snapshotted the old rows), resetting the visible grid.</summary>
+    public bool IsBusy => _cancel is not null;
+
     public BackupAllView()
     {
         AvaloniaXamlLoader.Load(this);

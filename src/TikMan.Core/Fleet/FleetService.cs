@@ -851,9 +851,11 @@ public sealed class FleetService
         try
         {
             using var client = new RouterOsClient(d.Host, d.Port, d.UseHttps, d.Username, password, ignoreCertErrors: true);
-            return channel is { Length: > 0 }
+            var info = channel is { Length: > 0 }
                 ? await client.SetChannelAndCheckAsync(channel).ConfigureAwait(false)
                 : await client.CheckForUpdatesAsync().ConfigureAwait(false);
+            StoreRouterboot(id, info);
+            return info;
         }
         catch
         {
@@ -863,11 +865,30 @@ public sealed class FleetService
             // cannot reach the device must return "no answer", not kill the app.
             try
             {
-                return await RouterOsSsh.CheckForUpdatesAsync(d.Host, d.SshPort, d.Username, password, channel)
+                var info = await RouterOsSsh.CheckForUpdatesAsync(d.Host, d.SshPort, d.Username, password, channel)
                     .ConfigureAwait(false);
+                StoreRouterboot(id, info);
+                return info;
             }
             catch { return null; }
         }
+    }
+
+    /// <summary>Records the RouterBOARD boot firmware from an update check onto the live device's ExtraInfo,
+    /// so the detail pane shows it (current + the version a routerboard upgrade would flash) without the user
+    /// having to open the update assistant. Blank values (CHR/x86, no board) are skipped.</summary>
+    private void StoreRouterboot(string id, UpdateInfo? info)
+    {
+        if (info is null) return;
+        bool changed = false;
+        lock (_lock)
+        {
+            var live = Find(id);
+            if (live is null) return;
+            if (info.RouterbootCurrent.Length > 0) { live.ExtraInfo["RouterBOOT-Current"] = info.RouterbootCurrent; changed = true; }
+            if (info.RouterbootUpgrade.Length > 0) { live.ExtraInfo["RouterBOOT-Upgrade"] = info.RouterbootUpgrade; changed = true; }
+        }
+        if (changed) Changed?.Invoke();
     }
 
     /// <summary>Remembers which release channel a device should use. Persisted with the device, so the
@@ -2980,6 +3001,14 @@ public sealed class FleetService
 
         int parallel;
         lock (_lock) parallel = _appData.ParallelDeviceReads is >= 1 and <= 32 ? _appData.ParallelDeviceReads : 8;
+        // ⚠️ A credentialed re-read is almost entirely per-device NETWORK WAIT – SSH handshakes and REST/SSH
+        // timeouts on slow or unreachable appliances, not CPU. So when logins are set on a handful of devices
+        // "at once", running them in waves of `parallel` (default 8) just makes independent timeouts queue up:
+        // it looks like one device is polled after another. Waiting on N timeouts CONCURRENTLY is N× faster,
+        // so lift the gate to cover the whole batch – capped at 32 so a very large selection still doesn't
+        // open a thundering herd of sessions in one instant. (The steady-state monitoring read keeps the
+        // configured `parallel`; only this on-demand batch fans out wider.)
+        parallel = Math.Clamp(Math.Max(parallel, targets.Count), 1, 32);
 
         // Two units of work per device (probe, then the update check), so the bar reflects the wait rather
         // than jumping to 100 % while the slowest half is still running.

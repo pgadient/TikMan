@@ -193,11 +193,26 @@ public sealed class RouterOsClient : IDisposable
         };
     }
 
-    /// <summary>Queries the MikroTik update server for new versions and returns the status afterwards.</summary>
+    /// <summary>Reads the RouterBOARD boot firmware (current-firmware / upgrade-firmware) from
+    /// /system/routerboard. Both "" on CHR/x86 installs without a RouterBOARD.</summary>
+    public async Task<(string Current, string Upgrade)> GetRouterbootAsync(CancellationToken ct = default)
+    {
+        using var doc = await GetAsync("system/routerboard", TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+        var e = doc.RootElement;
+        return (S(e, "current-firmware"), S(e, "upgrade-firmware"));
+    }
+
+    /// <summary>Queries the MikroTik update server for new versions and returns the status afterwards, plus
+    /// the RouterBOARD boot firmware (separate from the RouterOS package; a routerboard upgrade is its own
+    /// step). The routerboot read is best-effort – a CHR/x86 install has no board and the update status is
+    /// still valid.</summary>
     public async Task<UpdateInfo> CheckForUpdatesAsync(CancellationToken ct = default)
     {
         (await PostAsync("system/package/update/check-for-updates", TimeSpan.FromSeconds(60), ct).ConfigureAwait(false))?.Dispose();
-        return await GetUpdateStatusAsync(ct).ConfigureAwait(false);
+        var info = await GetUpdateStatusAsync(ct).ConfigureAwait(false);
+        try { (info.RouterbootCurrent, info.RouterbootUpgrade) = await GetRouterbootAsync(ct).ConfigureAwait(false); }
+        catch { /* no RouterBOARD (CHR/x86) or endpoint absent – leave the boot-firmware fields blank */ }
+        return info;
     }
 
     /// <summary>Switches the update channel (stable / testing / long-term / development)
