@@ -12,7 +12,7 @@
     <AssemblyName>TikMan.Avalonia</AssemblyName>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <ApplicationIcon>tikman-red.ico</ApplicationIcon>
-    <Version>2.3.13.0</Version>
+    <Version>2.3.13</Version>
     <Product>TikMan</Product>
     <Company>Pascal Montico-Gadient</Company>
     <!-- Build date stamped into the informational version ("2.2.2+build.2026-07-18") so the window title can
@@ -66,6 +66,11 @@
     <!-- Vector PDF export of the topology graphs (same as the WPF client). MIT, pure managed, ships no
          fonts – PdfExportFonts resolves system fonts cross-platform (Windows/Linux/macOS). -->
     <PackageReference Include="PdfSharp" Version="6.2.0" />
+    <!-- Security: PdfSharp 6.2.0 pulls System.Security.Cryptography.Pkcs 8.0.1 transitively, which carries a
+         High advisory (GHSA-846f-f764-76mx / NU1903). Pin the patched net10 servicing build to override it.
+         TikMan never signs PDFs; the only PKCS#12 path is loading a locally-chosen .pfx for the optional web
+         server – but keeping the audit clean is cheap, so pin it regardless. -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
   </ItemGroup>
 
   <ItemGroup>

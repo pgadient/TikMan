@@ -9,7 +9,7 @@ using MarcusW.VncClient.Avalonia;
 using MarcusW.VncClient.Protocol.Implementation.Services.Transports;
 using MarcusW.VncClient.Protocol.SecurityTypes;
 using MarcusW.VncClient.Security;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using static TikMan.Core.Localization.LocalizationManager;
 
 namespace TikMan.App.Avalonia;
@@ -60,9 +60,20 @@ public partial class VncWindow : Window
             SetStatus(T("Av_VncFailed", "view control not found"));
             return;
         }
+        // ⚠️ Diagnostics: the RFB handshake happens inside the MarcusW library. When it fails (e.g. a
+        // LibVNCServer-based server like droidVNC-NG closing mid-handshake – "Unable to read beyond the end
+        // of the stream"), a bare ex.Message says nothing about WHERE. So: log the handshake to a temp file
+        // AND surface the full exception chain, which names the step that died. The log holds protocol/
+        // handshake events only (Debug level) – no framebuffer pixels and no keystrokes, and the password is
+        // supplied through the handler, never logged.
+        var logPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tikman-vnc.log");
         try
         {
-            var client = new VncClient(NullLoggerFactory.Instance);
+            try { System.IO.File.AppendAllText(logPath,
+                $"{Environment.NewLine}=== connect {_host}:{_port} at {DateTime.Now:yyyy-MM-dd HH:mm:ss} ==={Environment.NewLine}"); }
+            catch { /* logging is best-effort */ }
+
+            var client = new VncClient(new VncFileLoggerFactory(logPath));
             var parameters = new ConnectParameters
             {
                 TransportParameters = new TcpTransportParameters { Host = _host, Port = _port },
@@ -96,7 +107,47 @@ public partial class VncWindow : Window
         catch (Exception ex)
         {
             // Keep the overlay up with the reason – a failed connect must not look like an empty grey pane.
-            SetStatus(T("Av_VncFailed", ex.Message));
+            // Show the whole chain (the MarcusW wrapper names the failing handshake step; the inner message
+            // is the raw cause), and record the full detail to the log the user can hand back.
+            try { System.IO.File.AppendAllText(logPath, "CONNECT FAILED: " + ex + Environment.NewLine); } catch { }
+            SetStatus(T("Av_VncFailed", Flatten(ex)) + $"  ({logPath})");
+        }
+    }
+
+    /// <summary>Flattens an exception chain into "outer → inner → …" so the failing handshake step (named by
+    /// the MarcusW wrapper) and its root cause both show, instead of only the outermost message.</summary>
+    private static string Flatten(Exception ex)
+    {
+        var parts = new System.Collections.Generic.List<string>();
+        for (Exception? e = ex; e is not null; e = e.InnerException)
+            parts.Add(e.Message);
+        return string.Join(" → ", parts);
+    }
+
+    /// <summary>Minimal file logger so the VNC handshake can be traced when a server misbehaves. Writes
+    /// Debug-and-above to a single temp file; thread-safe append. Deliberately NOT Trace: that would include
+    /// framebuffer/input detail, which is sensitive – handshake/protocol events are enough to locate a
+    /// connection failure.</summary>
+    private sealed class VncFileLoggerFactory(string path) : ILoggerFactory
+    {
+        public ILogger CreateLogger(string categoryName) => new VncFileLogger(path, categoryName);
+        public void AddProvider(ILoggerProvider provider) { }
+        public void Dispose() { }
+    }
+
+    private sealed class VncFileLogger(string path, string category) : ILogger
+    {
+        private static readonly object Gate = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Debug;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (!IsEnabled(logLevel)) return;
+            var shortCat = category.Contains('.') ? category[(category.LastIndexOf('.') + 1)..] : category;
+            var line = $"{DateTime.Now:HH:mm:ss.fff} [{logLevel}] {shortCat}: {formatter(state, exception)}";
+            if (exception is not null) line += $" | {exception.GetType().Name}: {exception.Message}";
+            try { lock (Gate) System.IO.File.AppendAllText(path, line + Environment.NewLine); } catch { }
         }
     }
 

@@ -45,6 +45,21 @@
                 <MenuItem Header="{loc:Loc Exp_Ipv6Csv}" Click="OnExportIpv6Csv" />
                 <MenuItem Header="{loc:Loc Exp_Ipv6Html}" Click="OnExportIpv6Html" />
             </MenuItem>
+            <!-- Print is its own top-level menu beside Export (same glyph-in-header pattern): the IP list and
+                 both maps, each to a print-ready PDF handed to the OS print dialog. -->
+            <MenuItem>
+                <MenuItem.Header>
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <Path Data="{StaticResource IconPrint}" Fill="{DynamicResource GlyphBrush}"
+                              Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center" />
+                        <TextBlock Text="{loc:Loc Av_Print}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </MenuItem.Header>
+                <MenuItem Header="{loc:Loc Exp_PrintIpv4}" Click="OnPrintIpv4" />
+                <Separator />
+                <MenuItem Header="{loc:Loc Exp_PrintMapLogical}" Click="OnPrintMap" Tag="logical" />
+                <MenuItem Header="{loc:Loc Exp_PrintMapPhysical}" Click="OnPrintMap" Tag="physical" />
+            </MenuItem>
             <!-- Appearance: auto follows the OS, the other two pin it. -->
             <MenuItem>
                 <MenuItem.Header>
@@ -1011,6 +1026,7 @@
                                           Width="14" Height="14" Stretch="Uniform" />
                                 </MenuItem.Icon>
                             </MenuItem>
+                            <MenuItem Header="{loc:Loc Exp_PrintIpv4, NoIcon=True}" Click="OnPrintIpv4" />
                         </ContextMenu>
                     </DataGrid.ContextMenu>
                     <DataGrid.Columns>
@@ -1494,6 +1510,7 @@
                         <Button Content="{loc:Loc Av_Fit}" Click="OnTopoFit" Tag="logical" Classes="action" />
                         <Button Content="{loc:Loc Av_Relayout}" Click="OnTopoRelayout" Tag="logical" ToolTip.Tip="{loc:Loc Av_RelayoutTip}" Classes="action" />
                         <Button Content="{loc:Loc Av_Export}" Click="OnTopoExport" Tag="logical" Classes="action" />
+                        <Button Content="{loc:Loc Av_Print}" Click="OnTopoPrint" Tag="logical" Classes="action" />
                         <TextBlock Text="{loc:Loc Av_PanZoomHint}" Opacity="0.6" VerticalAlignment="Center" />
                     </StackPanel>
                     <!-- ⚠️ Tag names the view. The pan/zoom handlers used to reach the canvas as
@@ -1545,6 +1562,7 @@
                         <Button Content="{loc:Loc Av_Fit}" Click="OnTopoFit" Tag="physical" Classes="action" />
                         <Button Content="{loc:Loc Av_Relayout}" Click="OnTopoRelayout" Tag="physical" ToolTip.Tip="{loc:Loc Av_RelayoutTip}" Classes="action" />
                         <Button Content="{loc:Loc Av_Export}" Click="OnTopoExport" Tag="physical" Classes="action" />
+                        <Button Content="{loc:Loc Av_Print}" Click="OnTopoPrint" Tag="physical" Classes="action" />
                         <TextBlock Text="{loc:Loc Av_PanZoomHint}" Opacity="0.6" VerticalAlignment="Center" />
                     </StackPanel>
                     <Border x:Name="PhysicalViewport" ClipToBounds="True" Background="Transparent" Tag="physical"

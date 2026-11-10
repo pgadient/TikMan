@@ -1410,6 +1410,118 @@ public partial class MainWindow : Window
         catch (Exception ex) { _vm.ReportAction(T("Av_SaveFailed", ex.Message)); }
     }
 
+    /// <summary>Prints the IPv4 device list: asks portrait/landscape, renders a print-ready PDF and hands it to
+    /// the OS so the user gets the standard print dialog (printer + orientation).</summary>
+    private async void OnPrintIpv4(object? sender, RoutedEventArgs e)
+    {
+        var rows = _vm.Devices.ToList();
+        if (rows.Count == 0) { _vm.ReportAction(T("Av_NothingToExport")); return; }
+
+        var orientation = await AskPrintOrientationAsync();
+        if (orientation is null) return;   // cancelled
+
+        try
+        {
+            var headers = new[] { "Type", "Name", "IPv4", "MAC", "Vendor", "Model", "OS", "Version", "Status" };
+            var data = rows.Select(d => (IReadOnlyList<string>)new[]
+                { d.KindText, d.Name, d.Ip, d.Mac, d.Vendor, d.Model, d.Os, d.Firmware, d.Status }).ToList();
+            var appVer = TikMan.Core.AppVersion.Text(typeof(MainWindow).Assembly);
+            var stamp = TabularExport.Stamp() + (appVer.Length > 0 ? $"  ·  TikMan {appVer}" : "");
+            var path = PrintService.BuildTablePdf(T("Av_PrintListTitle"), stamp, headers, data, orientation.Value, "tikman-ip-list");
+            PrintService.OpenForPrint(path);
+            _vm.ReportAction(T("Av_PrintOpened"));
+        }
+        catch (Exception ex) { _vm.ReportAction(T("Av_PrintFailed", ex.Message)); }
+    }
+
+    /// <summary>Toolbar button on a map tab: print the map that is already built and on screen.</summary>
+    private void OnTopoPrint(object? sender, RoutedEventArgs e)
+    {
+        bool physical = (sender as Control)?.Tag as string == "physical";
+        var layout = physical ? _physicalLayout : _logicalLayout;
+        if (layout is null || layout.Nodes.Count == 0) { _vm.ReportAction(T("Av_NoMapExport")); return; }
+        PrintLayout(layout, physical);
+    }
+
+    /// <summary>Print menu: print a map even when its tab hasn't been opened yet — build the layout on demand
+    /// (logical is cheap; physical gathers the forwarding tables), then hand the landscape PDF to the OS.</summary>
+    private async void OnPrintMap(object? sender, RoutedEventArgs e)
+    {
+        bool physical = (sender as Control)?.Tag as string == "physical";
+        try
+        {
+            var layout = physical ? _physicalLayout : _logicalLayout;
+            if (layout is null || layout.Nodes.Count == 0)
+            {
+                layout = physical ? await _vm.BuildPhysicalTopologyAsync() : _vm.BuildLogicalTopology();
+                if (physical) _physicalLayout = layout; else _logicalLayout = layout;
+            }
+            if (layout is null || layout.Nodes.Count == 0) { _vm.ReportAction(T("Av_NoMapExport")); return; }
+            PrintLayout(layout, physical);
+        }
+        catch (Exception ex) { _vm.ReportAction(T("Av_PrintFailed", ex.Message)); }
+    }
+
+    /// <summary>Renders a map to an A4-landscape print-ready PDF and opens it in the OS print dialog.</summary>
+    private void PrintLayout(TopoLayout layout, bool physical)
+    {
+        try
+        {
+            var hint = SmartConnectHintFor(layout, physical);
+            var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "TikMan-print");
+            System.IO.Directory.CreateDirectory(dir);
+            var path = System.IO.Path.Combine(dir,
+                $"tikman-{(physical ? "topology-physical" : "ip-distribution")}-{DateTime.Now:yyyyMMdd-HHmmss}.pdf");
+            PrintDiagramPdf(layout, path, hint);
+            PrintService.OpenForPrint(path);
+            _vm.ReportAction(T("Av_PrintOpened"));
+        }
+        catch (Exception ex) { _vm.ReportAction(T("Av_PrintFailed", ex.Message)); }
+    }
+
+    /// <summary>Asks portrait vs. landscape for the IP-list print. Returns null on cancel. Built in code (no
+    /// XAML) to sidestep the Avalonia named-control generator trap that has bitten the dialogs before.</summary>
+    private async Task<PrintOrientation?> AskPrintOrientationAsync()
+    {
+        PrintOrientation? choice = null;
+        var dlg = new Window
+        {
+            Title = T("Av_PrintOrientTitle"),
+            SizeToContent = SizeToContent.WidthAndHeight,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        var portrait = new Button { Content = T("Av_PrintPortrait"), MinWidth = 120, Classes = { "action" } };
+        var landscape = new Button { Content = T("Av_PrintLandscape"), MinWidth = 120, Classes = { "action" } };
+        var cancel = new Button { Content = T("Av_Cancel"), MinWidth = 90 };
+        portrait.Click += (_, _) => { choice = PrintOrientation.Portrait; dlg.Close(); };
+        landscape.Click += (_, _) => { choice = PrintOrientation.Landscape; dlg.Close(); };
+        cancel.Click += (_, _) => { choice = null; dlg.Close(); };
+        dlg.Content = new StackPanel
+        {
+            Margin = new global::Avalonia.Thickness(20),
+            Spacing = 16,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = T("Av_PrintOrientPrompt"),
+                    TextWrapping = global::Avalonia.Media.TextWrapping.Wrap,
+                    MaxWidth = 320,
+                },
+                new StackPanel
+                {
+                    Orientation = global::Avalonia.Layout.Orientation.Horizontal,
+                    Spacing = 10,
+                    HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right,
+                    Children = { portrait, landscape, cancel },
+                },
+            },
+        };
+        await dlg.ShowDialog(this);
+        return choice;
+    }
+
     private async void OnLoginClick(object? sender, RoutedEventArgs e)
     {
         // ⚠️ Capture the marked set BEFORE the dialog opens. The 30 s refresh rebuilds the list while the
@@ -2376,7 +2488,8 @@ public partial class MainWindow : Window
         { MaxTextWidth = Math.Max(1, maxWidth), MaxTextHeight = size * 1.6, Trimming = TextTrimming.CharacterEllipsis };
 
     /// <summary>Renders the whole graph to a true vector PDF via PdfSharp – same primitives and colours as
-    /// the WPF export, drawn straight from the layout data.</summary>
+    /// the WPF export, drawn straight from the layout data. The page is sized to the graph (the export is a
+    /// picture of the map, not a sheet of paper).</summary>
     private static void ExportPdf(TopoLayout layout, string path, string hint = "")
     {
         PdfExportFonts.EnsureRegistered();
@@ -2387,7 +2500,43 @@ public partial class MainWindow : Window
         page.Width = PdfSharp.Drawing.XUnit.FromPoint(w);
         page.Height = PdfSharp.Drawing.XUnit.FromPoint(h);
         using var gfx = PdfSharp.Drawing.XGraphics.FromPdfPage(page);
+        RenderGraphPdf(gfx, layout, hint);
+        doc.Save(path);
+    }
 
+    /// <summary>Prints a map: an A4 <b>landscape</b> sheet with the whole graph scaled to fit inside a margin
+    /// (maps always print landscape, per the user's request). Writes to <paramref name="path"/>; the caller
+    /// hands the file to the OS print dialog.</summary>
+    private static void PrintDiagramPdf(TopoLayout layout, string path, string hint = "")
+    {
+        PdfExportFonts.EnsureRegistered();
+        var (w, h) = GraphSize(layout);
+
+        using var doc = new PdfSharp.Pdf.PdfDocument();
+        var page = doc.AddPage();
+        page.Size = PdfSharp.PageSize.A4;
+        page.Orientation = PdfSharp.PageOrientation.Landscape;
+        using var gfx = PdfSharp.Drawing.XGraphics.FromPdfPage(page);
+
+        double pw = page.Width.Point, ph = page.Height.Point;
+        const double margin = 28;
+        double scale = Math.Min((pw - 2 * margin) / w, (ph - 2 * margin) / h);
+        if (scale <= 0 || double.IsNaN(scale)) scale = 1;
+        // Don't blow a tiny two-node map up to fill the whole sheet; fit, but cap the magnification.
+        scale = Math.Min(scale, 2.0);
+        double offX = (pw - w * scale) / 2, offY = (ph - h * scale) / 2;
+        gfx.TranslateTransform(offX, offY);
+        gfx.ScaleTransform(scale, scale);
+        RenderGraphPdf(gfx, layout, hint);
+        doc.Save(path);
+    }
+
+    /// <summary>Draws the white background, the caveat hint, the edges and the node boxes at absolute layout
+    /// coordinates. Shared by the content-sized PDF export and the A4-landscape print (which pre-applies a
+    /// scale/translate transform to the same <see cref="PdfSharp.Drawing.XGraphics"/>).</summary>
+    private static void RenderGraphPdf(PdfSharp.Drawing.XGraphics gfx, TopoLayout layout, string hint)
+    {
+        var (w, h) = GraphSize(layout);
         gfx.DrawRectangle(new PdfSharp.Drawing.XSolidBrush(PdfSharp.Drawing.XColor.FromArgb(255, 255, 255, 255)), 0, 0, w, h);
         if (hint.Length > 0)   // same quiet italic-grey caveat as the PNG / on-screen caption, in the top margin
         {
@@ -2442,7 +2591,6 @@ public partial class MainWindow : Window
                     new PdfSharp.Drawing.XPoint(x + 8, ty + 13));
             gfx.Restore();
         }
-        doc.Save(path);
     }
 
     private static PdfSharp.Drawing.XColor Xc(string hex)
