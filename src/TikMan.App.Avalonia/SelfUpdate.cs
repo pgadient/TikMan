@@ -95,13 +95,22 @@ public static class SelfUpdate
     }
 
     /// <summary>Deletes the executable an update replaced, retrying while the old process lets go of it.
-    /// Called by the successor via the <c>--replaced</c> argument.</summary>
+    /// Called by the successor via the <c>--replaced</c> argument. ⚠️ Retries for ~30 s: the old process can
+    /// take a few seconds to save its settings, stop the web server and tear down, and Windows holds the file
+    /// lock until it has fully exited – 6 s was occasionally too short, so the old exe was left behind.</summary>
     public static async Task DeleteReplacedAsync(string oldPath)
     {
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < 60; i++)
         {
             try { if (File.Exists(oldPath)) File.Delete(oldPath); return; }
-            catch { await Task.Delay(300); }
+            catch { await Task.Delay(500); }
         }
     }
+
+    /// <summary>Hard-exits this process after a short grace period – the backstop that guarantees the old build
+    /// actually releases its exe so the successor can delete it. The graceful Avalonia Shutdown() runs first
+    /// (saving settings, stopping the web server); this only fires if that doesn't fully tear the process down
+    /// in time, so the user never ends up with the old window lingering and the old file undeletable.</summary>
+    public static void ExitSoon(TimeSpan grace) =>
+        _ = Task.Delay(grace).ContinueWith(_ => Environment.Exit(0));
 }

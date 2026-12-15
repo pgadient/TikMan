@@ -438,6 +438,7 @@ public partial class SettingsWindow : Window
             {
                 _updateStatus.Text = LocalizationManager.T("Av_Restarting");
                 (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
+                SelfUpdate.ExitSoon(TimeSpan.FromSeconds(4));   // backstop so the old exe is released + deletable
                 return;
             }
             _updateStatus.Text = LocalizationManager.T("Av_UpdateFailed");

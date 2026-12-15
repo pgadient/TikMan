@@ -1307,6 +1307,7 @@ public partial class MainWindow : Window
             {
                 (global::Avalonia.Application.Current?.ApplicationLifetime
                     as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Shutdown();
+                SelfUpdate.ExitSoon(TimeSpan.FromSeconds(4));   // backstop so the old exe is released + deletable
                 return true;   // successor is launching – stop the rest of startup
             }
             _vm.ReportAction(T("Av_UpdateFailed"));
