@@ -1298,7 +1298,7 @@ public partial class MainWindow : Window
 
             if (!await ConfirmAsync(T("Av_UpdateRestart"),
                     T("Upd_AvailableBody", TikMan.Core.AppVersion.Text(latest), TikMan.Core.AppVersion.Text(current)),
-                    T("Av_UpdateRestart"), T("Av_Cancel")))
+                    T("Av_UpdateRestart"), T("Av_Cancel"), donate: true))
                 return false;   // user declined – carry on with a normal start
 
             var dlg = new UpdateProgressWindow(pending);
@@ -1317,7 +1317,7 @@ public partial class MainWindow : Window
 
     /// <summary>A yes/no modal built in code (no XAML → sidesteps the named-control generator trap). Returns true
     /// if the user chose <paramref name="yes"/>.</summary>
-    private async Task<bool> ConfirmAsync(string title, string body, string yes, string no)
+    private async Task<bool> ConfirmAsync(string title, string body, string yes, string no, bool donate = false)
     {
         bool result = false;
         var dlg = new Window
@@ -1331,6 +1331,39 @@ public partial class MainWindow : Window
         var noBtn = new Button { Content = no, MinWidth = 90 };
         yesBtn.Click += (_, _) => { result = true; dlg.Close(); };
         noBtn.Click += (_, _) => { result = false; dlg.Close(); };
+
+        var buttons = new StackPanel
+        {
+            Orientation = global::Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 10,
+            HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right,
+            Children = { yesBtn, noBtn },
+        };
+
+        // Subtle donate link bottom-left of the buttons (the ☕ "Buy me a coffee" that already lives in the
+        // toolbar) – a gentle ask at the moment someone chooses to keep TikMan up to date, never in the way.
+        Control bottom = buttons;
+        if (donate)
+        {
+            var link = new TextBlock
+            {
+                Text = T("Tb_BuyCoffee"),
+                FontSize = 12,
+                Opacity = 0.8,
+                VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
+                HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Left,
+                TextDecorations = global::Avalonia.Media.TextDecorations.Underline,
+                Foreground = new global::Avalonia.Media.SolidColorBrush(global::Avalonia.Media.Color.Parse("#4A90D9")),
+                Cursor = new global::Avalonia.Input.Cursor(global::Avalonia.Input.StandardCursorType.Hand),
+            };
+            global::Avalonia.Controls.ToolTip.SetTip(link, T("Av_CoffeeTip"));
+            link.PointerPressed += (_, _) => _vm.BuyCoffee();
+            var grid = new Grid();
+            grid.Children.Add(link);     // left
+            grid.Children.Add(buttons);  // right (same cell, opposite alignment)
+            bottom = grid;
+        }
+
         dlg.Content = new StackPanel
         {
             Margin = new global::Avalonia.Thickness(22),
@@ -1338,13 +1371,7 @@ public partial class MainWindow : Window
             Children =
             {
                 new TextBlock { Text = body, TextWrapping = global::Avalonia.Media.TextWrapping.Wrap, MaxWidth = 380 },
-                new StackPanel
-                {
-                    Orientation = global::Avalonia.Layout.Orientation.Horizontal,
-                    Spacing = 10,
-                    HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right,
-                    Children = { yesBtn, noBtn },
-                },
+                bottom,
             },
         };
         await dlg.ShowDialog(this);
@@ -1656,6 +1683,36 @@ public partial class MainWindow : Window
         catch (Exception ex) { _vm.ReportAction(T("Av_ExportFailed", ex.Message)); }
     }
 
+    /// <summary>Export menu: saves the IPv6 address list as a PDF (one row per device × IPv6 address).</summary>
+    private async void OnExportIpv6Pdf(object? sender, RoutedEventArgs e)
+    {
+        var rows = _vm.Devices.ToList();
+        var (_, _, probe) = BuildIpv6Table(rows, false);
+        if (probe.Count == 0) { _vm.ReportAction(T("Av_NothingToExport")); return; }
+
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            SuggestedFileName = "ipv6-list",
+            FileTypeChoices = new[] { new FilePickerFileType("PDF") { Patterns = new[] { "*.pdf" } } },
+        });
+        var dest = file?.TryGetLocalPath();
+        if (string.IsNullOrEmpty(dest)) return;
+        if (!System.IO.Path.HasExtension(dest)) dest += ".pdf";
+
+        var orientation = await AskPrintOrientationAsync();
+        if (orientation is null) return;
+        try
+        {
+            var (headers, pinned, data) = BuildIpv6Table(rows, orientation.Value == PrintOrientation.Landscape);
+            var appVer = TikMan.Core.AppVersion.Text(typeof(MainWindow).Assembly);
+            var stamp = TabularExport.Stamp() + (appVer.Length > 0 ? $"  ·  TikMan {appVer}" : "");
+            var tmp = PrintService.BuildTablePdf(T("Av_PrintListTitleV6"), stamp, headers, data, orientation.Value, "ipv6-list", pinned);
+            System.IO.File.Copy(tmp, dest, overwrite: true);
+            _vm.ReportAction(T("Msg_Exported", probe.Count, System.IO.Path.GetFileName(dest)));
+        }
+        catch (Exception ex) { _vm.ReportAction(T("Av_ExportFailed", ex.Message)); }
+    }
+
     /// <summary>Toolbar button on a map tab: print the map that is already built and on screen.</summary>
     private void OnTopoPrint(object? sender, RoutedEventArgs e)
     {
@@ -1709,7 +1766,7 @@ public partial class MainWindow : Window
             var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "TikMan-print");
             System.IO.Directory.CreateDirectory(dir);
             var path = System.IO.Path.Combine(dir,
-                $"tikman-{(physical ? "topology-physical" : "ip-distribution")}-{DateTime.Now:yyyyMMdd-HHmmss}.pdf");
+                $"tikman-{(physical ? "topology" : "ip-distribution")}-{DateTime.Now:yyyyMMdd-HHmmss}.pdf");
             PrintDiagramPdf(layout, path, hint);
             PrintService.OpenForPrint(path);
             _vm.ReportAction(T("Av_PrintOpened"));
@@ -2624,7 +2681,7 @@ public partial class MainWindow : Window
             // ⚠️ The logical view is the IP-distribution map, and the file it saves has to be called that.
             // "topology-logical" was left over from when both tabs were called Topology, and it landed in
             // the user's folder as a second file that looked like another copy of the physical map.
-            SuggestedFileName = physical ? "topology-physical" : "ip-distribution",
+            SuggestedFileName = physical ? "topology" : "ip-distribution",
             FileTypeChoices = new[]
             {
                 new FilePickerFileType("PDF") { Patterns = new[] { "*.pdf" } },
@@ -2687,6 +2744,19 @@ public partial class MainWindow : Window
         return (mx + 2 * ExportPad, my + 2 * ExportPad);
     }
 
+    /// <summary>Shifts the graph so its top-left node sits at the origin. GraphSize and the renderers below all
+    /// assume a 0-based layout; a map built on demand (or a sparse map with a large min X/Y) otherwise ended up
+    /// tiny in a corner, because GraphSize counted the empty top/left margin as part of the size and the
+    /// scale-to-fit then shrank the real content to nothing.</summary>
+    private static TopoLayout NormalizeToOrigin(TopoLayout layout)
+    {
+        if (layout.Nodes.Count == 0) return layout;
+        double minX = layout.Nodes.Min(n => n.X), minY = layout.Nodes.Min(n => n.Y);
+        if (minX == 0 && minY == 0) return layout;
+        var nodes = layout.Nodes.Select(n => n with { X = n.X - minX, Y = n.Y - minY }).ToList();
+        return new TopoLayout(nodes, layout.Edges);
+    }
+
     /// <summary>Renders the whole graph to a PNG file (1:1), independent of the on-screen zoom/pan.</summary>
     private static void ExportPng(TopoLayout layout, string path, string hint = "")
     {
@@ -2710,6 +2780,7 @@ public partial class MainWindow : Window
     /// <paramref name="scale"/>× (1× for the PNG export, 2× for print crispness).</summary>
     private static RenderTargetBitmap RenderGraph(TopoLayout layout, double scale, string hint = "")
     {
+        layout = NormalizeToOrigin(layout);
         var (w, h) = GraphSize(layout);
         var rtb = new RenderTargetBitmap(
             new PixelSize((int)Math.Ceiling(w * scale), (int)Math.Ceiling(h * scale)), new Vector(96 * scale, 96 * scale));
@@ -2776,6 +2847,7 @@ public partial class MainWindow : Window
     private static void ExportPdf(TopoLayout layout, string path, string hint = "")
     {
         PdfExportFonts.EnsureRegistered();
+        layout = NormalizeToOrigin(layout);
         var (w, h) = GraphSize(layout);
 
         using var doc = new PdfSharp.Pdf.PdfDocument();
@@ -2793,6 +2865,7 @@ public partial class MainWindow : Window
     private static void PrintDiagramPdf(TopoLayout layout, string path, string hint = "")
     {
         PdfExportFonts.EnsureRegistered();
+        layout = NormalizeToOrigin(layout);
         var (w, h) = GraphSize(layout);
 
         using var doc = new PdfSharp.Pdf.PdfDocument();

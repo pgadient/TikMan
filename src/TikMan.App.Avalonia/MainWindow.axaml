@@ -45,6 +45,7 @@
                 <Separator />
                 <MenuItem Header="{loc:Loc Exp_Ipv6Csv}" Click="OnExportIpv6Csv" />
                 <MenuItem Header="{loc:Loc Exp_Ipv6Html}" Click="OnExportIpv6Html" />
+                <MenuItem Header="{loc:Loc Exp_Ipv6Pdf}" Click="OnExportIpv6Pdf" />
                 <Separator />
                 <!-- Both topology maps, exported here too (built on demand if their tab was never opened) – the
                      same save picker as the toolbar Export buttons (PDF / PNG / GraphML / draw.io). -->
