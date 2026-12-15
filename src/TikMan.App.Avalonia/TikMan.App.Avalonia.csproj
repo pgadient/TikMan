@@ -12,7 +12,7 @@
     <AssemblyName>TikMan.Avalonia</AssemblyName>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <ApplicationIcon>tikman-red.ico</ApplicationIcon>
-    <Version>2.3.14.0</Version>
+    <Version>2.3.14</Version>
     <Product>TikMan</Product>
     <Company>Pascal Montico-Gadient</Company>
     <!-- Build date stamped into the informational version ("2.2.2+build.2026-07-18") so the window title can
@@ -71,6 +71,10 @@
          TikMan never signs PDFs; the only PKCS#12 path is loading a locally-chosen .pfx for the optional web
          server – but keeping the audit clean is cheap, so pin it regardless. -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+    <!-- Native Windows printing (WindowsPrint.cs): GDI PrintDocument + the comdlg32 print dialog. Windows-only
+         by design (guarded by OperatingSystem.IsWindows()); the single net10.0 build still runs on Linux/macOS,
+         where the PDF-to-viewer path handles printing instead. -->
+    <PackageReference Include="System.Drawing.Common" Version="10.0.15" />
   </ItemGroup>
 
   <ItemGroup>

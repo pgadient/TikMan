@@ -275,6 +275,11 @@ public partial class MainWindow : Window
                 GridLayout.Track(v6);
             }
 
+            // Update check FIRST: if a newer build exists and this platform can self-update, offer to download +
+            // restart now (no point scanning through a session a restart throws away). If we update, the app
+            // restarts and the rest of startup is skipped.
+            if (await TryStartupUpdateAsync()) return;
+
             await _vm.StartupAsync();
             RefreshWebMenu();
             await _vm.LoadPublicIpAsync();
@@ -1271,6 +1276,82 @@ public partial class MainWindow : Window
     /// is laid out as a box and rides visibly high. So the link is a Run, and the click is resolved against
     /// the text layout: the link is the tail of the string, so anything from its first character onwards
     /// counts as a hit.</para></summary>
+    /// <summary>Startup update check. If a newer build exists AND this platform has an installable asset, prompt
+    /// to download + restart now (the WPF client's behaviour, restored – the cross-platform build had regressed to
+    /// a status-line note only). Returns true when an update is being applied (the app is restarting). Never lets
+    /// an update failure block startup.</summary>
+    private async Task<bool> TryStartupUpdateAsync()
+    {
+        if (!_vm.CheckForUpdatesEnabled) return false;
+        try
+        {
+            var current = TikMan.Core.AppVersion.Current(typeof(MainWindow).Assembly);
+            var (newer, latest, name) = await TikMan.Core.Storage.AppUpdater.CheckVersionAsync(current);
+            if (!newer || latest is null) return false;
+
+            // No installable asset for this platform (e.g. the unsigned macOS bundle) → just point to GitHub.
+            if (!SelfUpdate.IsSupported) { _vm.ReportAction(T("Av_AppUpdate", TikMan.Core.AppVersion.Text(latest), name)); return false; }
+            var pending = await TikMan.Core.Storage.AppUpdater.CheckPlatformAssetAsync(current);
+            if (pending is null) { _vm.ReportAction(T("Av_AppUpdate", TikMan.Core.AppVersion.Text(latest), name)); return false; }
+
+            if (!await ConfirmAsync(T("Av_UpdateRestart"),
+                    T("Upd_AvailableBody", TikMan.Core.AppVersion.Text(latest), TikMan.Core.AppVersion.Text(current)),
+                    T("Av_UpdateRestart"), T("Av_Cancel")))
+                return false;   // user declined – carry on with a normal start
+
+            var dlg = new UpdateProgressWindow(pending);
+            await dlg.ShowDialog(this);
+            if (dlg.Succeeded)
+            {
+                (global::Avalonia.Application.Current?.ApplicationLifetime
+                    as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Shutdown();
+                return true;   // successor is launching – stop the rest of startup
+            }
+            _vm.ReportAction(T("Av_UpdateFailed"));
+            return false;
+        }
+        catch { return false; }   // the update check must never block startup
+    }
+
+    /// <summary>A yes/no modal built in code (no XAML → sidesteps the named-control generator trap). Returns true
+    /// if the user chose <paramref name="yes"/>.</summary>
+    private async Task<bool> ConfirmAsync(string title, string body, string yes, string no)
+    {
+        bool result = false;
+        var dlg = new Window
+        {
+            Title = title,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        var yesBtn = new Button { Content = yes, MinWidth = 150, Classes = { "action" } };
+        var noBtn = new Button { Content = no, MinWidth = 90 };
+        yesBtn.Click += (_, _) => { result = true; dlg.Close(); };
+        noBtn.Click += (_, _) => { result = false; dlg.Close(); };
+        dlg.Content = new StackPanel
+        {
+            Margin = new global::Avalonia.Thickness(22),
+            Spacing = 16,
+            Children =
+            {
+                new TextBlock { Text = body, TextWrapping = global::Avalonia.Media.TextWrapping.Wrap, MaxWidth = 380 },
+                new StackPanel
+                {
+                    Orientation = global::Avalonia.Layout.Orientation.Horizontal,
+                    Spacing = 10,
+                    HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right,
+                    Children = { yesBtn, noBtn },
+                },
+            },
+        };
+        await dlg.ShowDialog(this);
+        return result;
+    }
+
+    /// <summary>The × in the banner's corner: hides the no-login hint for this session.</summary>
+    private void OnDismissNoLoginBanner(object? sender, RoutedEventArgs e) => _vm.DismissNoLoginBanner();
+
     private void OnBannerClick(object? sender, PointerPressedEventArgs e)
     {
         var block = this.FindControl<TextBlock>("BannerText");
@@ -1410,28 +1491,86 @@ public partial class MainWindow : Window
         catch (Exception ex) { _vm.ReportAction(T("Av_SaveFailed", ex.Message)); }
     }
 
-    /// <summary>Prints the IPv4 device list: asks portrait/landscape, renders a print-ready PDF and hands it to
-    /// the OS so the user gets the standard print dialog (printer + orientation).</summary>
+    /// <summary>Prints the IPv4 device list. On Windows: the native in-app print dialog (printer + orientation +
+    /// copies) straight to the printer. On Linux/macOS (and as a Windows fallback): a pre-oriented PDF handed to
+    /// the system viewer, whose own dialog prints it.</summary>
     private async void OnPrintIpv4(object? sender, RoutedEventArgs e)
     {
         var rows = _vm.Devices.ToList();
         if (rows.Count == 0) { _vm.ReportAction(T("Av_NothingToExport")); return; }
 
+        var appVer = TikMan.Core.AppVersion.Text(typeof(MainWindow).Assembly);
+        var stamp = TabularExport.Stamp() + (appVer.Length > 0 ? $"  ·  TikMan {appVer}" : "");
+
+        // Windows: native print dialog in-app. The dialog carries orientation (portrait drops OS/Version), so no
+        // separate prompt. Falls back to the PDF path on any interop failure, so printing never hard-fails.
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                if (WindowsPrint.PrintTable(hwnd, T("Av_PrintListTitle"), stamp, ls => BuildIpListTable(rows, ls)))
+                    _vm.ReportAction(T("Av_PrintSent"));
+                return;   // printed or user cancelled – either way we're done
+            }
+            catch { /* fall through to the PDF path */ }
+        }
+
         var orientation = await AskPrintOrientationAsync();
         if (orientation is null) return;   // cancelled
-
         try
         {
-            var headers = new[] { "Type", "Name", "IPv4", "MAC", "Vendor", "Model", "OS", "Version", "Status" };
-            var data = rows.Select(d => (IReadOnlyList<string>)new[]
-                { d.KindText, d.Name, d.Ip, d.Mac, d.Vendor, d.Model, d.Os, d.Firmware, d.Status }).ToList();
-            var appVer = TikMan.Core.AppVersion.Text(typeof(MainWindow).Assembly);
-            var stamp = TabularExport.Stamp() + (appVer.Length > 0 ? $"  ·  TikMan {appVer}" : "");
+            var (headers, data) = BuildIpListTable(rows, orientation.Value == PrintOrientation.Landscape);
             var path = PrintService.BuildTablePdf(T("Av_PrintListTitle"), stamp, headers, data, orientation.Value, "tikman-ip-list");
             PrintService.OpenForPrint(path);
             _vm.ReportAction(T("Av_PrintOpened"));
         }
         catch (Exception ex) { _vm.ReportAction(T("Av_PrintFailed", ex.Message)); }
+    }
+
+    /// <summary>The IPv4-list columns for a given orientation. Portrait drops OS + Version (low-value, first to
+    /// truncate); IPv4/MAC/Type/Status stay full and Name/Vendor/Model share the rest evenly (see
+    /// PrintService.ComputeColumnWidths).</summary>
+    private static (string[] headers, List<IReadOnlyList<string>> data) BuildIpListTable(
+        IReadOnlyList<DeviceSnapshot> rows, bool landscape)
+    {
+        var headers = landscape
+            ? new[] { "Type", "Name", "IPv4", "MAC", "Vendor", "Model", "OS", "Version", "Status" }
+            : new[] { "Type", "Name", "IPv4", "MAC", "Vendor", "Model", "Status" };
+        var data = rows.Select(d => (IReadOnlyList<string>)(landscape
+            ? new[] { d.KindText, d.Name, d.Ip, d.Mac, d.Vendor, d.Model, d.Os, d.Firmware, d.Status }
+            : new[] { d.KindText, d.Name, d.Ip, d.Mac, d.Vendor, d.Model, d.Status })).ToList();
+        return (headers, data);
+    }
+
+    /// <summary>Export menu: saves the IPv4 device list as a PDF to a chosen location (asks portrait/landscape).
+    /// Same renderer as the print PDF, just saved rather than handed to a print dialog.</summary>
+    private async void OnExportIpv4Pdf(object? sender, RoutedEventArgs e)
+    {
+        var rows = _vm.Devices.ToList();
+        if (rows.Count == 0) { _vm.ReportAction(T("Av_NothingToExport")); return; }
+
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            SuggestedFileName = "ip-list",
+            FileTypeChoices = new[] { new FilePickerFileType("PDF") { Patterns = new[] { "*.pdf" } } },
+        });
+        var dest = file?.TryGetLocalPath();
+        if (string.IsNullOrEmpty(dest)) return;
+        if (!System.IO.Path.HasExtension(dest)) dest += ".pdf";
+
+        var orientation = await AskPrintOrientationAsync();
+        if (orientation is null) return;
+        try
+        {
+            var (headers, data) = BuildIpListTable(rows, orientation.Value == PrintOrientation.Landscape);
+            var appVer = TikMan.Core.AppVersion.Text(typeof(MainWindow).Assembly);
+            var stamp = TabularExport.Stamp() + (appVer.Length > 0 ? $"  ·  TikMan {appVer}" : "");
+            var tmp = PrintService.BuildTablePdf(T("Av_PrintListTitle"), stamp, headers, data, orientation.Value, "ip-list");
+            System.IO.File.Copy(tmp, dest, overwrite: true);
+            _vm.ReportAction(T("Msg_Exported", rows.Count, System.IO.Path.GetFileName(dest)));
+        }
+        catch (Exception ex) { _vm.ReportAction(T("Av_ExportFailed", ex.Message)); }
     }
 
     /// <summary>Toolbar button on a map tab: print the map that is already built and on screen.</summary>
@@ -1462,12 +1601,28 @@ public partial class MainWindow : Window
         catch (Exception ex) { _vm.ReportAction(T("Av_PrintFailed", ex.Message)); }
     }
 
-    /// <summary>Renders a map to an A4-landscape print-ready PDF and opens it in the OS print dialog.</summary>
+    /// <summary>Prints a map (always landscape). On Windows: the native print dialog, printing a 2× PNG of the
+    /// map scaled to the page. On Linux/macOS (and as a Windows fallback): an A4-landscape PDF handed to the
+    /// system viewer.</summary>
     private void PrintLayout(TopoLayout layout, bool physical)
     {
+        var hint = SmartConnectHintFor(layout, physical);
+
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var png = RenderPngBytes(layout, hint);   // on the UI thread – required for RenderTargetBitmap
+                var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                if (WindowsPrint.PrintImage(hwnd, png))
+                    _vm.ReportAction(T("Av_PrintSent"));
+                return;
+            }
+            catch { /* fall through to the PDF path */ }
+        }
+
         try
         {
-            var hint = SmartConnectHintFor(layout, physical);
             var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "TikMan-print");
             System.IO.Directory.CreateDirectory(dir);
             var path = System.IO.Path.Combine(dir,
@@ -2423,13 +2578,34 @@ public partial class MainWindow : Window
         return (mx + 2 * ExportPad, my + 2 * ExportPad);
     }
 
-    /// <summary>Renders the whole graph to a PNG via a RenderTargetBitmap + DrawingContext – independent of
-    /// the on-screen zoom/pan, so it always captures the full map at 1:1.</summary>
+    /// <summary>Renders the whole graph to a PNG file (1:1), independent of the on-screen zoom/pan.</summary>
     private static void ExportPng(TopoLayout layout, string path, string hint = "")
     {
+#pragma warning disable CS0618 // Save(string) is fine for a plain PNG; the encoder-options overload is overkill here.
+        RenderGraph(layout, 1, hint).Save(path);
+#pragma warning restore CS0618
+    }
+
+    /// <summary>The map as PNG bytes for the native Windows print path (printed scaled to the page). Rendered at
+    /// 2× so the print stays crisp. Must be called on the UI thread (RenderTargetBitmap).</summary>
+    internal static byte[] RenderPngBytes(TopoLayout layout, string hint = "", double scale = 2)
+    {
+        using var ms = new System.IO.MemoryStream();
+#pragma warning disable CS0618 // Save(Stream) is fine for a plain PNG; the encoder-options overload is overkill here.
+        RenderGraph(layout, scale, hint).Save(ms);
+#pragma warning restore CS0618
+        return ms.ToArray();
+    }
+
+    /// <summary>Shared map renderer: white ground, caveat hint, edges and node boxes onto a RenderTargetBitmap at
+    /// <paramref name="scale"/>× (1× for the PNG export, 2× for print crispness).</summary>
+    private static RenderTargetBitmap RenderGraph(TopoLayout layout, double scale, string hint = "")
+    {
         var (w, h) = GraphSize(layout);
-        var rtb = new RenderTargetBitmap(new PixelSize((int)Math.Ceiling(w), (int)Math.Ceiling(h)), new Vector(96, 96));
+        var rtb = new RenderTargetBitmap(
+            new PixelSize((int)Math.Ceiling(w * scale), (int)Math.Ceiling(h * scale)), new Vector(96 * scale, 96 * scale));
         using (var ctx = rtb.CreateDrawingContext())
+        using (ctx.PushTransform(Matrix.CreateScale(scale, scale)))
         {
             ctx.FillRectangle(Brushes.White, new Rect(0, 0, w, h));
             if (hint.Length > 0)   // quiet italic-grey caveat in the top margin, above the first node
@@ -2472,9 +2648,7 @@ public partial class MainWindow : Window
                         new Point(rect.X + 9, ty + 16));
             }
         }
-#pragma warning disable CS0618 // Save(string) is fine for a plain PNG; the encoder-options overload is overkill here.
-        rtb.Save(path);
-#pragma warning restore CS0618
+        return rtb;
     }
 
     private static FormattedText Formatted(string text, double size, bool bold, string colorHex, double maxWidth, bool italic = false) =>

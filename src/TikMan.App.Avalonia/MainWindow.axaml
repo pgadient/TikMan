@@ -41,6 +41,7 @@
                 </MenuItem.Header>
                 <MenuItem Header="{loc:Loc Exp_Ipv4Csv}" Click="OnExportIpv4Csv" />
                 <MenuItem Header="{loc:Loc Exp_Ipv4Html}" Click="OnExportIpv4Html" />
+                <MenuItem Header="{loc:Loc Exp_Ipv4Pdf}" Click="OnExportIpv4Pdf" />
                 <Separator />
                 <MenuItem Header="{loc:Loc Exp_Ipv6Csv}" Click="OnExportIpv6Csv" />
                 <MenuItem Header="{loc:Loc Exp_Ipv6Html}" Click="OnExportIpv6Html" />
@@ -273,6 +274,15 @@
                 BorderThickness="1" IsVisible="{Binding ShowNoLoginBanner}"
                 PointerPressed="OnBannerClick" PointerMoved="OnBannerHover">
             <DockPanel>
+                <!-- Dismiss (×) top-right, inside the banner. Session-only: it comes back next launch while no
+                     device has a login. Docked first so it owns the top-right corner; the button swallows the
+                     click so the banner's link hit-test (OnBannerClick) doesn't also fire. -->
+                <Button x:Name="BannerClose" DockPanel.Dock="Right" Click="OnDismissNoLoginBanner"
+                        VerticalAlignment="Top" HorizontalAlignment="Right"
+                        Background="Transparent" BorderThickness="0" Padding="5,2" Margin="8,-3,-4,0"
+                        ToolTip.Tip="{loc:Loc Av_Dismiss}" Foreground="{DynamicResource HintInkBrush}">
+                    <TextBlock Text="✕" FontSize="13" />
+                </Button>
                 <!-- ⚠️ The same vector key as the button, not the 🔑 emoji. An emoji is drawn by the OS
                      colour font at a fixed dark palette, so on the dark variant it disappeared into the
                      brown. A Path takes the theme's ink like everything else. Double size and centred

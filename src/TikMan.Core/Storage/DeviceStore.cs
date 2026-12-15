@@ -168,6 +168,9 @@ public class AppData
     public bool NoInitialScan { get; set; }
     /// <summary>Check GitHub for a newer release on startup and offer to update (on by default).</summary>
     public bool CheckForUpdates { get; set; } = true;
+    /// <summary>Permanently hide the "sign in for full quality" banner (Settings). The × on the banner only hides
+    /// it for the session; this keeps it hidden across restarts.</summary>
+    public bool HideNoLoginBanner { get; set; }
     /// <summary>Read-only SNMP community for the probes and the FDB reads on the physical topology.
     /// "public" is what most gear ships with; a site that changed it enters its own here.</summary>
     public string SnmpCommunity { get; set; } = "public";

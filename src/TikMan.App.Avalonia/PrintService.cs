@@ -55,8 +55,9 @@ public static class PrintService
         var grid = new XPen(XColor.FromArgb(255, 210, 214, 219), 0.5);
         var ink = new XSolidBrush(XColor.FromArgb(255, 40, 40, 40));
 
-        int row = 0, pageNo = 0;
         int rowCount = rows.Count;
+        int totalPages = CountPages(rowCount, pageH, generated.Length > 0, headerH, rowH, footerH);
+        int row = 0, pageNo = 0;
         while (row < rowCount || pageNo == 0)
         {
             pageNo++;
@@ -98,7 +99,7 @@ public static class PrintService
             string foot = $"{title}" + (generated.Length > 0 ? $"  ·  {generated}" : "");
             gfx.DrawString(foot, footFont, metaBrush,
                 new XRect(Margin, pageH - Margin - 10, availW, 10), XStringFormats.TopLeft);
-            gfx.DrawString($"Page {pageNo}", footFont, metaBrush,
+            gfx.DrawString(PageLabel(pageNo, totalPages), footFont, metaBrush,
                 new XRect(Margin, pageH - Margin - 10, availW, 10), XStringFormats.TopRight);
 
             if (rowCount == 0) break; // empty list still prints a header page
@@ -111,39 +112,126 @@ public static class PrintService
         return path;
     }
 
+    /// <summary>Counts total pages up front (same pagination as the render loop) so the footer can read
+    /// "Page 03/12". Page 1 loses height to the title/stamp block, later pages only to the column header.</summary>
+    private static int CountPages(int rowCount, double pageH, bool hasMeta, double headerH, double rowH, double footerH)
+    {
+        if (rowCount == 0) return 1;
+        int r = 0, pages = 0;
+        double bottom = pageH - Margin - footerH;
+        while (r < rowCount)
+        {
+            pages++;
+            double y = Margin;
+            if (pages == 1) { y += 18; if (hasMeta) y += 14; y += 4; }
+            y += headerH;
+            int before = r;
+            while (r < rowCount && y + rowH <= bottom) { y += rowH; r++; }
+            if (r == before) break;   // safety: a row too tall for a whole page
+        }
+        return Math.Max(pages, 1);
+    }
+
+    /// <summary>Footer page label: "Page N/T", zero-padded to the width of the total — so a single-digit page in a
+    /// multi-page run reads "03/12", but a run of ≤9 pages stays "3/7" (no leading zero).</summary>
+    internal static string PageLabel(int page, int total)
+    {
+        int width = total.ToString().Length;
+        return $"Page {page.ToString().PadLeft(width, '0')}/{total}";
+    }
+
     private static double[] MeasureColumns(PdfDocument doc, IReadOnlyList<string> headers,
         IReadOnlyList<IReadOnlyList<string>> rows, XFont headerFont, XFont cellFont, double availW)
     {
         // A temporary page purely to obtain an XGraphics for MeasureString; removed before layout.
         var probe = doc.AddPage();
-        double[] natural;
+        double[] w;
         using (var g = XGraphics.FromPdfPage(probe))
-        {
-            int cols = headers.Count;
-            natural = new double[cols];
-            for (int c = 0; c < cols; c++)
-                natural[c] = g.MeasureString(headers[c] ?? "", headerFont).Width;
-            foreach (var r in rows)
-                for (int c = 0; c < cols && c < r.Count; c++)
-                {
-                    var w = g.MeasureString(OneLine(r[c]), cellFont).Width;
-                    if (w > natural[c]) natural[c] = w;
-                }
-        }
+            w = ComputeColumnWidths(headers, rows, availW, CellPadX,
+                (text, isHeader) => g.MeasureString(text, isHeader ? headerFont : cellFont).Width);
         doc.Pages.Remove(probe);
+        return w;
+    }
 
-        int n = natural.Length;
+    /// <summary>Column-width allocation, independent of the drawing backend (shared by the PdfSharp PDF export
+    /// and the GDI Windows print path – both pass their own <paramref name="measure"/>). Returns per-column
+    /// widths INCLUDING 2×<paramref name="pad"/>; the caller draws text inside <c>width − 2·pad</c>.</summary>
+    internal static double[] ComputeColumnWidths(IReadOnlyList<string> headers,
+        IReadOnlyList<IReadOnlyList<string>> rows, double availW, double pad, Func<string, bool, double> measure)
+    {
+        int n = headers.Count;
+        var natural = new double[n];
+        for (int c = 0; c < n; c++) natural[c] = measure(headers[c] ?? "", true);
+        foreach (var r in rows)
+            for (int c = 0; c < n && c < r.Count; c++)
+            {
+                var cw = measure(OneLine(r[c]), false);
+                if (cw > natural[c]) natural[c] = cw;
+            }
+
         var w2 = new double[n];
         double total = 0;
-        for (int c = 0; c < n; c++) { w2[c] = natural[c] + 2 * CellPadX; total += w2[c]; }
+        for (int c = 0; c < n; c++) { w2[c] = natural[c] + 2 * pad; total += w2[c]; }
 
-        // Scale to fit the page width (both ways – shrink a wide table, or spread a narrow one so it fills).
-        double scale = total > 0 ? availW / total : 1;
-        const double minW = 26;
+        // Fits already → spread proportionally so the table fills the page width.
+        if (total <= availW)
+        {
+            double up = total > 0 ? availW / total : 1;
+            for (int c = 0; c < n; c++) w2[c] *= up;
+            return w2;
+        }
+
+        // Over budget (the portrait case). Keep the must-read columns full and share the rest evenly:
+        //  • identifier + short category columns (IPv4/IP/MAC/Type/Status) are pinned to their content width,
+        //    capped at a fraction of the page so one long value (e.g. "Credentials required") can't dominate;
+        //  • the free-text columns (Name/Vendor/Model) split the remaining width EVENLY (water-filling: a short
+        //    one takes only what it needs, the long ones share the rest equally → balanced columns).
+        //    (The caller already drops low-value columns like OS/Version in portrait before we get here.)
+        double minW = Math.Max(24, pad * 6);
+        // Pinned columns (IP/MAC/Type/Status) are shown in FULL. The cap is only a pathological-case safety net
+        // (a single column can't eat ~half the page); every real Type value – "Credentials required" included –
+        // sits well under it, so Type always reads complete and the free-text columns absorb the rest.
+        double cap = 0.45 * availW;
+        bool[] pin = new bool[n];
+        double pinnedW = 0;
+        var flex = new List<int>();
+        for (int c = 0; c < n; c++)
+        {
+            var h = (headers[c] ?? "").Trim();
+            pin[c] = h.Equals("IPv4", StringComparison.OrdinalIgnoreCase)
+                  || h.Equals("IP", StringComparison.OrdinalIgnoreCase)
+                  || h.Equals("MAC", StringComparison.OrdinalIgnoreCase)
+                  || h.Equals("Type", StringComparison.OrdinalIgnoreCase)
+                  || h.Equals("Status", StringComparison.OrdinalIgnoreCase);
+            // +pad breathing room on the pinned (must-read) columns so a sub-pixel measure/render difference can
+            // NEVER ellipsize an IP or a MAC – those must always read in full. Still capped so a long "Credentials
+            // required" type can't dominate.
+            if (pin[c]) { w2[c] = Math.Min(w2[c] + pad, cap); pinnedW += w2[c]; }
+            else flex.Add(c);
+        }
+
+        double availFlex = availW - pinnedW;
+        if (flex.Count > 0 && availFlex >= flex.Count * minW)
+        {
+            // Water-fill: a flexible column needing less than an equal share takes just its content width; the
+            // remaining width is split equally among the rest, repeated until stable.
+            var active = new List<int>(flex);
+            double remaining = availFlex;
+            while (active.Count > 0)
+            {
+                double share = remaining / active.Count;
+                var settled = active.Where(c => w2[c] <= share).ToList();
+                if (settled.Count == 0) { foreach (var c in active) w2[c] = share; break; }
+                foreach (var c in settled) { remaining -= w2[c]; active.Remove(c); }
+            }
+            return w2;
+        }
+
+        // Too many columns to honour the pins (very narrow page) → uniform shrink everything.
+        double scale = availW / total;
         for (int c = 0; c < n; c++) w2[c] = Math.Max(minW, w2[c] * scale);
-        // A second normalise in case the min-width floor pushed the sum back over the page.
         double sum = w2.Sum();
-        if (sum > availW) { double k = availW / sum; for (int c = 0; c < n; c++) w2[c] *= k; }
+        if (sum > availW) { double kAll = availW / sum; for (int c = 0; c < n; c++) w2[c] *= kAll; }
         return w2;
     }
 

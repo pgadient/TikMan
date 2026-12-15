@@ -278,8 +278,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             .All(w => haystack.Contains(w, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>The gentle "sign in for full quality" hint – shown until any device has credentials.</summary>
-    public bool ShowNoLoginBanner => !_fleet.Snapshot().Any(d => d.HasLogin);
+    /// <summary>The gentle "sign in for full quality" hint – shown until any device has credentials, or until the
+    /// user dismisses it with the × (session-only; it returns next launch while no device has a login).</summary>
+    public bool ShowNoLoginBanner => !_noLoginDismissed && !_appData.HideNoLoginBanner && !_fleet.Snapshot().Any(d => d.HasLogin);
+    private bool _noLoginDismissed;
+
+    /// <summary>Hides the no-login banner for this session (the × in its corner).</summary>
+    public void DismissNoLoginBanner() { _noLoginDismissed = true; Raise(nameof(ShowNoLoginBanner)); }
 
     /// <summary>Keeps re-running the scan until switched off (a slow-changing network still gets noticed).</summary>
     private bool _restartQueued;
@@ -1008,23 +1013,19 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     /// client swaps a <c>TikMan-&lt;version&gt;-win-&lt;arch&gt;.exe</c> release asset; this cross-platform
     /// build has no such per-variant asset, so it reports the new version and leaves installing to the
     /// user rather than pretending to update.</para></summary>
-    public async Task StartupAsync()
+    public Task StartupAsync()
     {
         if (_appData.WebServerAutoStart) ToggleWebServer();
-
-        // The update check goes first: no point making the user sit through a scan that a restart throws away.
-        if (_appData.CheckForUpdates)
-        {
-            var current = AppVersion.Current(typeof(MainWindowViewModel).Assembly);
-            var (newer, latest, name) = await AppUpdater.CheckVersionAsync(current);
-            if (newer && latest is not null) ActionResult = T("Av_AppUpdate", AppVersion.Text(latest), name);
-        }
 
         // "No startup scan" means exactly that: touch nothing, show the restored list as it was saved.
         // Restored devices stay grey (never checked this session) until a scan or a refresh says otherwise.
         if (!_appData.NoInitialScan) Scan();
         else if (Devices.Count > 0) Status = T("Status_RestoredUnchecked");
+        return Task.CompletedTask;
     }
+
+    /// <summary>Whether the startup update check is enabled (Settings → "check on startup").</summary>
+    public bool CheckForUpdatesEnabled => _appData.CheckForUpdates;
 
     /// <summary>Sends a Wake-on-LAN magic packet to every marked device that has a MAC. Devices without one
     /// are skipped silently – there is nothing to address the packet to.</summary>

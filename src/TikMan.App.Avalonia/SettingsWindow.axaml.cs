@@ -25,7 +25,7 @@ public partial class SettingsWindow : Window
     private static readonly string[] Fields =
     {
         "Language", "TemperatureUnit", "PersistDeviceList", "NoInitialScan",
-        "CheckForUpdates", "ExpandRowsByDefault",
+        "CheckForUpdates", "HideNoLoginBanner", "ExpandRowsByDefault",
         "ShowListInfo", "ShowVncNotice", "ShowContactButtons",
         "SnmpCommunity", "PingTimeoutMs", "PingRetries", "PollIntervalSeconds",
         "AutoRefreshEnabled",

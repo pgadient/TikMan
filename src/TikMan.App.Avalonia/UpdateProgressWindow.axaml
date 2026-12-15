@@ -10,7 +10,9 @@
         Icon="/Assets/tikman.png"
         Title="{loc:Loc Av_UpdateRestart}">
     <StackPanel Margin="26" Spacing="14">
-        <TextBlock Text="{loc:Loc Upd_Downloading}" FontSize="16" FontWeight="SemiBold" />
+        <!-- Header has NO placeholder (the version lives in the Detail line below, filled in code). Using
+             Upd_Downloading here showed a literal "{0}" because the {loc:Loc} markup passes no format args. -->
+        <TextBlock Text="{loc:Loc Upd_ProgressHeader}" FontSize="16" FontWeight="SemiBold" />
         <TextBlock x:Name="Detail" Opacity="0.75" TextWrapping="Wrap" />
         <ProgressBar x:Name="Bar" Height="10" Minimum="0" Maximum="1" />
         <TextBlock Text="{loc:Loc Upd_ThankYou}" TextWrapping="Wrap" Opacity="0.85" />
