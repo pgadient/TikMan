@@ -1027,6 +1027,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     /// <summary>Whether the startup update check is enabled (Settings → "check on startup").</summary>
     public bool CheckForUpdatesEnabled => _appData.CheckForUpdates;
 
+    /// <summary>True only on Windows, where the native in-app print dialog exists. The Print menu + print buttons
+    /// bind their visibility to this: on Linux/macOS "print" is just a PDF handed to the viewer, which is exactly
+    /// what Export already does, so the print UI is hidden there and everything is reachable via Export instead.</summary>
+    public bool IsWindowsPrint => OperatingSystem.IsWindows();
+
     /// <summary>Sends a Wake-on-LAN magic packet to every marked device that has a MAC. Devices without one
     /// are skipped silently – there is nothing to address the packet to.</summary>
     public void Wake()

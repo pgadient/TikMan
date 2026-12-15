@@ -45,10 +45,16 @@
                 <Separator />
                 <MenuItem Header="{loc:Loc Exp_Ipv6Csv}" Click="OnExportIpv6Csv" />
                 <MenuItem Header="{loc:Loc Exp_Ipv6Html}" Click="OnExportIpv6Html" />
+                <Separator />
+                <!-- Both topology maps, exported here too (built on demand if their tab was never opened) – the
+                     same save picker as the toolbar Export buttons (PDF / PNG / GraphML / draw.io). -->
+                <MenuItem Header="{loc:Loc Exp_MapLogical}" Click="OnExportMap" Tag="logical" />
+                <MenuItem Header="{loc:Loc Exp_MapPhysical}" Click="OnExportMap" Tag="physical" />
             </MenuItem>
-            <!-- Print is its own top-level menu beside Export (same glyph-in-header pattern): the IP list and
-                 both maps, each to a print-ready PDF handed to the OS print dialog. -->
-            <MenuItem>
+            <!-- Print is its own top-level menu beside Export. ⚠️ Windows-only (IsWindowsPrint): only Windows has
+                 a true native in-app print dialog; on Linux/macOS "print" would just be a PDF in the viewer,
+                 which is exactly what Export already offers, so the whole Print menu is hidden there. -->
+            <MenuItem IsVisible="{Binding IsWindowsPrint}">
                 <MenuItem.Header>
                     <StackPanel Orientation="Horizontal" Spacing="7">
                         <Path Data="{StaticResource IconPrint}" Fill="{DynamicResource GlyphBrush}"
@@ -57,6 +63,7 @@
                     </StackPanel>
                 </MenuItem.Header>
                 <MenuItem Header="{loc:Loc Exp_PrintIpv4}" Click="OnPrintIpv4" />
+                <MenuItem Header="{loc:Loc Exp_PrintIpv6}" Click="OnPrintIpv6" />
                 <Separator />
                 <MenuItem Header="{loc:Loc Exp_PrintMapLogical}" Click="OnPrintMap" Tag="logical" />
                 <MenuItem Header="{loc:Loc Exp_PrintMapPhysical}" Click="OnPrintMap" Tag="physical" />
@@ -1036,7 +1043,8 @@
                                           Width="14" Height="14" Stretch="Uniform" />
                                 </MenuItem.Icon>
                             </MenuItem>
-                            <MenuItem Header="{loc:Loc Exp_PrintIpv4, NoIcon=True}" Click="OnPrintIpv4" />
+                            <MenuItem Header="{loc:Loc Exp_PrintIpv4, NoIcon=True}" Click="OnPrintIpv4"
+                                      IsVisible="{Binding IsWindowsPrint}" />
                         </ContextMenu>
                     </DataGrid.ContextMenu>
                     <DataGrid.Columns>
@@ -1520,7 +1528,8 @@
                         <Button Content="{loc:Loc Av_Fit}" Click="OnTopoFit" Tag="logical" Classes="action" />
                         <Button Content="{loc:Loc Av_Relayout}" Click="OnTopoRelayout" Tag="logical" ToolTip.Tip="{loc:Loc Av_RelayoutTip}" Classes="action" />
                         <Button Content="{loc:Loc Av_Export}" Click="OnTopoExport" Tag="logical" Classes="action" />
-                        <Button Content="{loc:Loc Av_Print}" Click="OnTopoPrint" Tag="logical" Classes="action" />
+                        <Button Content="{loc:Loc Av_Print}" Click="OnTopoPrint" Tag="logical" Classes="action"
+                                IsVisible="{Binding IsWindowsPrint}" />
                         <TextBlock Text="{loc:Loc Av_PanZoomHint}" Opacity="0.6" VerticalAlignment="Center" />
                     </StackPanel>
                     <!-- ⚠️ Tag names the view. The pan/zoom handlers used to reach the canvas as
@@ -1572,7 +1581,8 @@
                         <Button Content="{loc:Loc Av_Fit}" Click="OnTopoFit" Tag="physical" Classes="action" />
                         <Button Content="{loc:Loc Av_Relayout}" Click="OnTopoRelayout" Tag="physical" ToolTip.Tip="{loc:Loc Av_RelayoutTip}" Classes="action" />
                         <Button Content="{loc:Loc Av_Export}" Click="OnTopoExport" Tag="physical" Classes="action" />
-                        <Button Content="{loc:Loc Av_Print}" Click="OnTopoPrint" Tag="physical" Classes="action" />
+                        <Button Content="{loc:Loc Av_Print}" Click="OnTopoPrint" Tag="physical" Classes="action"
+                                IsVisible="{Binding IsWindowsPrint}" />
                         <TextBlock Text="{loc:Loc Av_PanZoomHint}" Opacity="0.6" VerticalAlignment="Center" />
                     </StackPanel>
                     <Border x:Name="PhysicalViewport" ClipToBounds="True" Background="Transparent" Tag="physical"

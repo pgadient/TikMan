@@ -78,32 +78,40 @@ public static class AppUpdater
         catch (Exception) { return new Result(Outcome.Failed, null); } // offline / rate-limited / bad JSON
     }
 
+    /// <summary>Outcome of a version-only check. ⚠️ <see cref="RateLimited"/> and <see cref="Failed"/> are kept
+    /// distinct from <see cref="UpToDate"/> on purpose: the old check swallowed every error into "up to date",
+    /// so a rate-limited or offline check looked identical to "you have the latest" and the user was told the
+    /// wrong thing. Now the UI can say "couldn't check" instead.</summary>
+    public enum VersionCheck { UpToDate, UpdateAvailable, Failed, RateLimited }
+
+    public sealed record VersionResult(VersionCheck Status, Version? Latest, string ReleaseName);
+
     /// <summary>A newer release, ignoring assets entirely: is there a newer TikMan at all?
     /// <para>⚠️ Deliberately separate from <see cref="CheckDetailedAsync"/>, which only reports success when
     /// the release ships an asset matching <i>this build's</i> variant (TikMan-x.y-win-arch[-fdd].exe). The
     /// cross-platform (Avalonia) client has no such per-variant exe on the release, so that check would
     /// report "failed" for every genuinely newer version. This one just compares the tag, so a client that
     /// can't self-update can still honestly say "a newer version exists".</para>
-    /// Returns Newer=false on any network/parse error – a failed check must never block startup.</summary>
-    public static async Task<(bool Newer, Version? Latest, string ReleaseName)> CheckVersionAsync(
-        Version current, CancellationToken ct = default)
+    /// Reports <see cref="VersionCheck.Failed"/>/<see cref="VersionCheck.RateLimited"/> on error – never
+    /// throws, so it can't block startup.</summary>
+    public static async Task<VersionResult> CheckVersionAsync(Version current, CancellationToken ct = default)
     {
+        var fetch = await FetchLatestAsync(current, ct).ConfigureAwait(false);
+        if (fetch.Kind == FetchKind.RateLimited) return new VersionResult(VersionCheck.RateLimited, null, "");
+        if (fetch.Kind == FetchKind.Failed) return new VersionResult(VersionCheck.Failed, null, "");
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-            http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("TikMan", current.ToString()));
-            http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-
-            var json = await http.GetStringAsync(LatestReleaseApi, ct).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(fetch.Json);
             var root = doc.RootElement;
             var tag = root.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
-            if (!TryParseVersion(tag, out var latest)) return (false, null, "");
+            if (!TryParseVersion(tag, out var latest)) return new VersionResult(VersionCheck.Failed, null, "");
             var name = root.TryGetProperty("name", out var rn) ? rn.GetString() ?? "" : "";
             if (name.Length == 0) name = tag;
-            return (latest > current, latest, name);
+            return latest > current
+                ? new VersionResult(VersionCheck.UpdateAvailable, latest, name)
+                : new VersionResult(VersionCheck.UpToDate, latest, name);
         }
-        catch (Exception) { return (false, null, ""); }
+        catch (Exception) { return new VersionResult(VersionCheck.Failed, null, ""); }
     }
 
     /// <summary>How the running build is able to replace itself in place.</summary>
@@ -146,14 +154,11 @@ public static class AppUpdater
     public static async Task<Available?> CheckPlatformAssetAsync(Version current, string currentExeName,
         CancellationToken ct = default)
     {
+        var fetch = await FetchLatestAsync(current, ct).ConfigureAwait(false);
+        if (fetch.Kind != FetchKind.Ok) return null;   // rate-limited / offline → caller reports the version only
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-            http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("TikMan", current.ToString()));
-            http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-
-            var json = await http.GetStringAsync(LatestReleaseApi, ct).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(fetch.Json);
             var root = doc.RootElement;
             var tag = root.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
             if (!TryParseVersion(tag, out var latest) || latest <= current) return null;
@@ -185,6 +190,87 @@ public static class AppUpdater
     private static string CurrentExeName()
     {
         try { return Path.GetFileName(Environment.ProcessPath ?? ""); } catch { return ""; }
+    }
+
+    // ---- shared fetch of /releases/latest, with an ETag cache -----------------------------------------
+
+    private enum FetchKind { Ok, RateLimited, Failed }
+    private sealed record Fetch(FetchKind Kind, string Json);
+
+    /// <summary>Fetches the latest-release JSON, sending the cached ETag as <c>If-None-Match</c>. A 304 "not
+    /// modified" reuses the cached body AND — crucially — does NOT count against GitHub's unauthenticated
+    /// 60/hour limit, so repeated checks (every startup, the nightly check, the Settings button) stop burning
+    /// through it. A 403/429 with no remaining budget is reported as <see cref="FetchKind.RateLimited"/> so the
+    /// UI can say "try again later" instead of silently claiming "up to date". Never throws.</summary>
+    private static async Task<Fetch> FetchLatestAsync(Version current, CancellationToken ct)
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+            http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("TikMan", current.ToString()));
+            http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+
+            var cache = LoadCache();
+            using var req = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApi);
+            if (cache is not null) req.Headers.TryAddWithoutValidation("If-None-Match", cache.Etag);
+
+            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+
+            if (resp.StatusCode == System.Net.HttpStatusCode.NotModified && cache is not null)
+                return new Fetch(FetchKind.Ok, cache.Body);          // unchanged – free, not rate-limit-counted
+
+            if ((resp.StatusCode == System.Net.HttpStatusCode.Forbidden || (int)resp.StatusCode == 429)
+                && IsRateLimited(resp))
+                return new Fetch(FetchKind.RateLimited, "");
+
+            if (!resp.IsSuccessStatusCode) return new Fetch(FetchKind.Failed, "");
+
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var etag = resp.Headers.ETag?.Tag ?? "";
+            if (etag.Length > 0 && body.Length > 0) SaveCache(etag, body);
+            return new Fetch(FetchKind.Ok, body);
+        }
+        catch (Exception) { return new Fetch(FetchKind.Failed, ""); }
+    }
+
+    /// <summary>GitHub signals an exhausted hourly budget with 403/429 + <c>X-RateLimit-Remaining: 0</c>.</summary>
+    private static bool IsRateLimited(HttpResponseMessage resp)
+    {
+        if (resp.Headers.TryGetValues("X-RateLimit-Remaining", out var vals))
+            foreach (var v in vals) if (v.Trim() == "0") return true;
+        return false;
+    }
+
+    private sealed record ReleaseCache(string Etag, string Body);
+    private static readonly object CacheGate = new();
+
+    private static string CachePath()
+    {
+        try { return Path.Combine(DeviceStore.StorageDirectory, "update-cache.json"); }
+        catch { return ""; }
+    }
+
+    private static ReleaseCache? LoadCache()
+    {
+        try
+        {
+            var p = CachePath();
+            if (p.Length == 0 || !File.Exists(p)) return null;
+            var c = JsonSerializer.Deserialize<ReleaseCache>(File.ReadAllText(p));
+            return c is { Etag.Length: > 0, Body.Length: > 0 } ? c : null;
+        }
+        catch { return null; }   // a corrupt cache just means a normal (counted) fetch next time
+    }
+
+    private static void SaveCache(string etag, string body)
+    {
+        try
+        {
+            var p = CachePath();
+            if (p.Length == 0) return;
+            lock (CacheGate) File.WriteAllText(p, JsonSerializer.Serialize(new ReleaseCache(etag, body)));
+        }
+        catch { /* best-effort – the cache is only an optimisation */ }
     }
 
     /// <summary>Whether a release asset is the build for this platform.

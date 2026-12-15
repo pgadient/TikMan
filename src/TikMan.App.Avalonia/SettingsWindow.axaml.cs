@@ -398,14 +398,20 @@ public partial class SettingsWindow : Window
         {
             // ⚠️ Three components, never Version.ToString() – see TikMan.Core.AppVersion.
             var current = AppVersion.Current(typeof(SettingsWindow).Assembly);
-            var (newer, latest, name) = await AppUpdater.CheckVersionAsync(current);
-            if (!newer || latest is null)
+            var check = await AppUpdater.CheckVersionAsync(current);
+            switch (check.Status)
             {
-                _updateStatus.Text = LocalizationManager.T("Av_UpToDate", AppVersion.Text(current));
-                return;
+                // ⚠️ Distinct from "up to date": a rate-limited or offline check must NOT claim the user has the
+                // latest. GitHub's unauthenticated API allows only 60 requests/hour per IP.
+                case AppUpdater.VersionCheck.RateLimited:
+                    _updateStatus.Text = LocalizationManager.T("Av_CheckRateLimited"); return;
+                case AppUpdater.VersionCheck.Failed:
+                    _updateStatus.Text = LocalizationManager.T("Av_CheckOffline"); return;
+                case AppUpdater.VersionCheck.UpToDate:
+                    _updateStatus.Text = LocalizationManager.T("Av_UpToDate", AppVersion.Text(current)); return;
             }
 
-            _updateStatus.Text = LocalizationManager.T("Av_NewVersion", AppVersion.Text(latest), name);
+            _updateStatus.Text = LocalizationManager.T("Av_NewVersion", AppVersion.Text(check.Latest!), check.ReleaseName);
             if (!SelfUpdate.IsSupported) return;                       // macOS bundle etc. – report only
             _pendingUpdate = await AppUpdater.CheckPlatformAssetAsync(current);
             if (_pendingUpdate is not null && _applyUpdateButton is not null)

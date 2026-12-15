@@ -28,7 +28,7 @@ internal static class WindowsPrint
     /// "Page N/T" footer. <paramref name="columnsFor"/> returns the columns for the chosen orientation (so the
     /// caller can drop low-value columns like OS/Version in portrait). Returns false if the user cancelled.</summary>
     public static bool PrintTable(IntPtr owner, string title, string stamp,
-        Func<bool, (IReadOnlyList<string> headers, IReadOnlyList<IReadOnlyList<string>> rows)> columnsFor)
+        Func<bool, (IReadOnlyList<string> headers, bool[] pinned, IReadOnlyList<IReadOnlyList<string>> rows)> columnsFor)
     {
         using var titleFont = new Font("Arial", 13, FontStyle.Bold);
         using var metaFont = new Font("Arial", 7.5f, FontStyle.Italic);
@@ -52,7 +52,7 @@ internal static class WindowsPrint
 
         // Orientation is now fixed (from the dialog) → pick the column set and measure/paginate up front so the
         // footer can say "Page N/T".
-        var (headers, rows) = columnsFor(doc.DefaultPageSettings.Landscape);
+        var (headers, pinned, rows) = columnsFor(doc.DefaultPageSettings.Landscape);
         int totalPages;
         using (doc.PrinterSettings.CreateMeasurementGraphics())  // ensures the printer's page bounds are resolved
         {
@@ -71,7 +71,7 @@ internal static class WindowsPrint
             var g = e.Graphics!;
             var mb = e.MarginBounds;
             colW ??= PrintService.ComputeColumnWidths(headers, rows, mb.Width, Pad,
-                (t, isHeader) => g.MeasureString(string.IsNullOrEmpty(t) ? " " : t, isHeader ? headerFont : cellFont).Width);
+                (t, isHeader) => g.MeasureString(string.IsNullOrEmpty(t) ? " " : t, isHeader ? headerFont : cellFont).Width, pinned);
             float sumW = (float)colW.Sum();
             pageNo++;
             float x0 = mb.Left, y = mb.Top;

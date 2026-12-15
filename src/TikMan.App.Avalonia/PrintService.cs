@@ -28,7 +28,7 @@ public static class PrintService
     /// the temp folder). Columns are sized to their content and scaled to fit the page width; the header row
     /// repeats on every page, and a page-number footer carries the title + timestamp.</summary>
     public static string BuildTablePdf(string title, string generated, IReadOnlyList<string> headers,
-        IReadOnlyList<IReadOnlyList<string>> rows, PrintOrientation orientation, string fileStem)
+        IReadOnlyList<IReadOnlyList<string>> rows, PrintOrientation orientation, string fileStem, bool[]? pinned = null)
     {
         PdfExportFonts.EnsureRegistered();
 
@@ -45,7 +45,7 @@ public static class PrintService
         using var doc = new PdfDocument();
 
         // One throwaway page to get an XGraphics for measuring before the real layout.
-        double[] colW = MeasureColumns(doc, headers, rows, headerFont, cellFont, availW);
+        double[] colW = MeasureColumns(doc, headers, rows, headerFont, cellFont, availW, pinned);
 
         const double headerH = 16, rowH = 13.5, footerH = 18;
         var titleBrush = new XSolidBrush(XColor.FromArgb(255, 20, 20, 20));
@@ -137,18 +137,19 @@ public static class PrintService
     internal static string PageLabel(int page, int total)
     {
         int width = total.ToString().Length;
-        return $"Page {page.ToString().PadLeft(width, '0')}/{total}";
+        var prefix = TikMan.Core.Localization.LocalizationManager.T("Av_PagePrefix");
+        return $"{prefix} {page.ToString().PadLeft(width, '0')}/{total}";
     }
 
     private static double[] MeasureColumns(PdfDocument doc, IReadOnlyList<string> headers,
-        IReadOnlyList<IReadOnlyList<string>> rows, XFont headerFont, XFont cellFont, double availW)
+        IReadOnlyList<IReadOnlyList<string>> rows, XFont headerFont, XFont cellFont, double availW, bool[]? pinned = null)
     {
         // A temporary page purely to obtain an XGraphics for MeasureString; removed before layout.
         var probe = doc.AddPage();
         double[] w;
         using (var g = XGraphics.FromPdfPage(probe))
             w = ComputeColumnWidths(headers, rows, availW, CellPadX,
-                (text, isHeader) => g.MeasureString(text, isHeader ? headerFont : cellFont).Width);
+                (text, isHeader) => g.MeasureString(text, isHeader ? headerFont : cellFont).Width, pinned);
         doc.Pages.Remove(probe);
         return w;
     }
@@ -156,8 +157,12 @@ public static class PrintService
     /// <summary>Column-width allocation, independent of the drawing backend (shared by the PdfSharp PDF export
     /// and the GDI Windows print path – both pass their own <paramref name="measure"/>). Returns per-column
     /// widths INCLUDING 2×<paramref name="pad"/>; the caller draws text inside <c>width − 2·pad</c>.</summary>
+    /// <summary><paramref name="pinned"/> (optional) marks the must-read columns by index – passed by the caller
+    /// so pinning no longer depends on the header TEXT, which is now localized (a German "Typ" header would never
+    /// have matched the English "Type" token). When null, falls back to matching the English column tokens.</summary>
     internal static double[] ComputeColumnWidths(IReadOnlyList<string> headers,
-        IReadOnlyList<IReadOnlyList<string>> rows, double availW, double pad, Func<string, bool, double> measure)
+        IReadOnlyList<IReadOnlyList<string>> rows, double availW, double pad, Func<string, bool, double> measure,
+        bool[]? pinned = null)
     {
         int n = headers.Count;
         var natural = new double[n];
@@ -197,12 +202,18 @@ public static class PrintService
         var flex = new List<int>();
         for (int c = 0; c < n; c++)
         {
-            var h = (headers[c] ?? "").Trim();
-            pin[c] = h.Equals("IPv4", StringComparison.OrdinalIgnoreCase)
-                  || h.Equals("IP", StringComparison.OrdinalIgnoreCase)
-                  || h.Equals("MAC", StringComparison.OrdinalIgnoreCase)
-                  || h.Equals("Type", StringComparison.OrdinalIgnoreCase)
-                  || h.Equals("Status", StringComparison.OrdinalIgnoreCase);
+            if (pinned is not null)
+                pin[c] = c < pinned.Length && pinned[c];
+            else
+            {
+                var h = (headers[c] ?? "").Trim();
+                pin[c] = h.Equals("IPv4", StringComparison.OrdinalIgnoreCase)
+                      || h.Equals("IP", StringComparison.OrdinalIgnoreCase)
+                      || h.Equals("IPv6", StringComparison.OrdinalIgnoreCase)
+                      || h.Equals("MAC", StringComparison.OrdinalIgnoreCase)
+                      || h.Equals("Type", StringComparison.OrdinalIgnoreCase)
+                      || h.Equals("Status", StringComparison.OrdinalIgnoreCase);
+            }
             // +pad breathing room on the pinned (must-read) columns so a sub-pixel measure/render difference can
             // NEVER ellipsize an IP or a MAC – those must always read in full. Still capped so a long "Credentials
             // required" type can't dominate.

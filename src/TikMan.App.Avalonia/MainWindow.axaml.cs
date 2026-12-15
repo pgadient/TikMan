@@ -1286,8 +1286,10 @@ public partial class MainWindow : Window
         try
         {
             var current = TikMan.Core.AppVersion.Current(typeof(MainWindow).Assembly);
-            var (newer, latest, name) = await TikMan.Core.Storage.AppUpdater.CheckVersionAsync(current);
-            if (!newer || latest is null) return false;
+            var check = await TikMan.Core.Storage.AppUpdater.CheckVersionAsync(current);
+            // At startup stay silent on anything but a real newer version (rate-limited / offline / up-to-date).
+            if (check.Status != TikMan.Core.Storage.AppUpdater.VersionCheck.UpdateAvailable || check.Latest is null) return false;
+            var latest = check.Latest; var name = check.ReleaseName;
 
             // No installable asset for this platform (e.g. the unsigned macOS bundle) → just point to GitHub.
             if (!SelfUpdate.IsSupported) { _vm.ReportAction(T("Av_AppUpdate", TikMan.Core.AppVersion.Text(latest), name)); return false; }
@@ -1520,8 +1522,8 @@ public partial class MainWindow : Window
         if (orientation is null) return;   // cancelled
         try
         {
-            var (headers, data) = BuildIpListTable(rows, orientation.Value == PrintOrientation.Landscape);
-            var path = PrintService.BuildTablePdf(T("Av_PrintListTitle"), stamp, headers, data, orientation.Value, "tikman-ip-list");
+            var (headers, pinned, data) = BuildIpListTable(rows, orientation.Value == PrintOrientation.Landscape);
+            var path = PrintService.BuildTablePdf(T("Av_PrintListTitle"), stamp, headers, data, orientation.Value, "tikman-ip-list", pinned);
             PrintService.OpenForPrint(path);
             _vm.ReportAction(T("Av_PrintOpened"));
         }
@@ -1531,16 +1533,97 @@ public partial class MainWindow : Window
     /// <summary>The IPv4-list columns for a given orientation. Portrait drops OS + Version (low-value, first to
     /// truncate); IPv4/MAC/Type/Status stay full and Name/Vendor/Model share the rest evenly (see
     /// PrintService.ComputeColumnWidths).</summary>
-    private static (string[] headers, List<IReadOnlyList<string>> data) BuildIpListTable(
+    // ---- printable-table columns -----------------------------------------------------------------------
+    // Columns are identified by a stable ENGLISH key. The display header is localized via HeaderText; the pin
+    // flag (must-read column, never truncated) comes from the key too – so localizing a header can't break the
+    // width logic the way header-TEXT matching did ("Typ" ≠ "Type").
+
+    private static readonly HashSet<string> PinnedCols = new(StringComparer.OrdinalIgnoreCase)
+        { "IPv4", "IP", "IPv6", "MAC", "Type", "Status" };
+
+    /// <summary>Localized header text for a column key. IPv4/IPv6/MAC/OS stay literal (acronyms, same in every
+    /// language); the rest map to the grid's own column keys.</summary>
+    private static string HeaderText(string key) => key switch
+    {
+        "Type" => T("Av_ColType"),
+        "Name" => T("Av_ColName"),
+        "Vendor" => T("Av_ColVendor"),
+        "Model" => T("Av_ColModel"),
+        "Status" => T("Av_ColStatus"),
+        "Version" => T("Av_ColVersion"),
+        "Scope" => T("Col_Ipv6Scope"),
+        _ => key,
+    };
+
+    private static (IReadOnlyList<string> headers, bool[] pinned, IReadOnlyList<IReadOnlyList<string>> data) BuildIpListTable(
         IReadOnlyList<DeviceSnapshot> rows, bool landscape)
     {
-        var headers = landscape
+        var keys = landscape
             ? new[] { "Type", "Name", "IPv4", "MAC", "Vendor", "Model", "OS", "Version", "Status" }
             : new[] { "Type", "Name", "IPv4", "MAC", "Vendor", "Model", "Status" };
+        var headers = keys.Select(HeaderText).ToArray();
+        var pinned = keys.Select(PinnedCols.Contains).ToArray();
         var data = rows.Select(d => (IReadOnlyList<string>)(landscape
             ? new[] { d.KindText, d.Name, d.Ip, d.Mac, d.Vendor, d.Model, d.Os, d.Firmware, d.Status }
             : new[] { d.KindText, d.Name, d.Ip, d.Mac, d.Vendor, d.Model, d.Status })).ToList();
-        return (headers, data);
+        return (headers, pinned, data);
+    }
+
+    /// <summary>Prints the IPv6 address list (one row per device × IPv6 address), mirroring OnPrintIpv4.
+    /// Windows-only menu entry; keeps the PDF fallback for safety.</summary>
+    private async void OnPrintIpv6(object? sender, RoutedEventArgs e)
+    {
+        var rows = _vm.Devices.ToList();
+        var (_, _, probe) = BuildIpv6Table(rows, false);
+        if (probe.Count == 0) { _vm.ReportAction(T("Av_NothingToExport")); return; }
+
+        var appVer = TikMan.Core.AppVersion.Text(typeof(MainWindow).Assembly);
+        var stamp = TabularExport.Stamp() + (appVer.Length > 0 ? $"  ·  TikMan {appVer}" : "");
+
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                if (WindowsPrint.PrintTable(hwnd, T("Av_PrintListTitleV6"), stamp, ls => BuildIpv6Table(rows, ls)))
+                    _vm.ReportAction(T("Av_PrintSent"));
+                return;
+            }
+            catch { /* fall through to the PDF path */ }
+        }
+
+        var orientation = await AskPrintOrientationAsync();
+        if (orientation is null) return;
+        try
+        {
+            var (headers, pinned, data) = BuildIpv6Table(rows, orientation.Value == PrintOrientation.Landscape);
+            var path = PrintService.BuildTablePdf(T("Av_PrintListTitleV6"), stamp, headers, data, orientation.Value, "tikman-ipv6-list", pinned);
+            PrintService.OpenForPrint(path);
+            _vm.ReportAction(T("Av_PrintOpened"));
+        }
+        catch (Exception ex) { _vm.ReportAction(T("Av_PrintFailed", ex.Message)); }
+    }
+
+    /// <summary>The IPv6-list columns for a given orientation – one row per device × IPv6 address. Portrait keeps
+    /// it lean (IPv6 is long and must read in full); landscape adds Type/MAC/Vendor/Model.</summary>
+    private static (IReadOnlyList<string> headers, bool[] pinned, IReadOnlyList<IReadOnlyList<string>> data) BuildIpv6Table(
+        IReadOnlyList<DeviceSnapshot> rows, bool landscape)
+    {
+        static string Prefer(string a, string b) => a.Length > 0 ? a : b;
+        var expanded = rows.SelectMany(d => d.Ipv6Entries
+            .OrderBy(en => en.Address, StringComparer.OrdinalIgnoreCase)
+            .Select(en => (dev: d, entry: en))).ToList();
+
+        var keys = landscape
+            ? new[] { "Type", "Name", "IPv6", "Scope", "IPv4", "MAC", "Vendor", "Model", "Status" }
+            : new[] { "Name", "IPv6", "Scope", "IPv4", "Status" };
+        var headers = keys.Select(HeaderText).ToArray();
+        var pinned = keys.Select(PinnedCols.Contains).ToArray();
+        var data = expanded.Select(r => (IReadOnlyList<string>)(landscape
+            ? new[] { r.dev.KindText, Prefer(r.entry.Facts.Name, r.dev.Name), r.entry.Address, r.entry.Tag.Text,
+                      r.dev.Ip, r.dev.Mac, Prefer(r.entry.Facts.Vendor, r.dev.Vendor), Prefer(r.entry.Facts.Model, r.dev.Model), r.dev.Status }
+            : new[] { Prefer(r.entry.Facts.Name, r.dev.Name), r.entry.Address, r.entry.Tag.Text, r.dev.Ip, r.dev.Status })).ToList();
+        return (headers, pinned, data);
     }
 
     /// <summary>Export menu: saves the IPv4 device list as a PDF to a chosen location (asks portrait/landscape).
@@ -1563,10 +1646,10 @@ public partial class MainWindow : Window
         if (orientation is null) return;
         try
         {
-            var (headers, data) = BuildIpListTable(rows, orientation.Value == PrintOrientation.Landscape);
+            var (headers, pinned, data) = BuildIpListTable(rows, orientation.Value == PrintOrientation.Landscape);
             var appVer = TikMan.Core.AppVersion.Text(typeof(MainWindow).Assembly);
             var stamp = TabularExport.Stamp() + (appVer.Length > 0 ? $"  ·  TikMan {appVer}" : "");
-            var tmp = PrintService.BuildTablePdf(T("Av_PrintListTitle"), stamp, headers, data, orientation.Value, "ip-list");
+            var tmp = PrintService.BuildTablePdf(T("Av_PrintListTitle"), stamp, headers, data, orientation.Value, "ip-list", pinned);
             System.IO.File.Copy(tmp, dest, overwrite: true);
             _vm.ReportAction(T("Msg_Exported", rows.Count, System.IO.Path.GetFileName(dest)));
         }
@@ -2501,12 +2584,38 @@ public partial class MainWindow : Window
 
     // ---- export (PNG raster / PDF vector) ---------------------------------------------------------
 
+    /// <summary>Topology toolbar "Export": export the map that is already built and on screen.</summary>
     private async void OnTopoExport(object? sender, RoutedEventArgs e)
     {
         bool physical = (sender as Control)?.Tag as string == "physical";
         var layout = physical ? _physicalLayout : _logicalLayout;
         if (layout is null || layout.Nodes.Count == 0) { _vm.ReportAction(T("Av_NoMapExport")); return; }
+        await ExportMapAsync(layout, physical);
+    }
 
+    /// <summary>Export menu: export a map even when its tab hasn't been opened yet — build the layout on demand
+    /// (logical is cheap; physical gathers the forwarding tables), then the normal save picker.</summary>
+    private async void OnExportMap(object? sender, RoutedEventArgs e)
+    {
+        bool physical = (sender as Control)?.Tag as string == "physical";
+        try
+        {
+            var layout = physical ? _physicalLayout : _logicalLayout;
+            if (layout is null || layout.Nodes.Count == 0)
+            {
+                layout = physical ? await _vm.BuildPhysicalTopologyAsync() : _vm.BuildLogicalTopology();
+                if (physical) _physicalLayout = layout; else _logicalLayout = layout;
+            }
+            if (layout is null || layout.Nodes.Count == 0) { _vm.ReportAction(T("Av_NoMapExport")); return; }
+            await ExportMapAsync(layout, physical);
+        }
+        catch (Exception ex) { _vm.ReportAction(T("Av_ExportFailed", ex.Message)); }
+    }
+
+    /// <summary>Saves a map to a file the user picks (PDF / PNG / GraphML / draw.io). Shared by the topology
+    /// toolbar Export button and the Export menu.</summary>
+    private async Task ExportMapAsync(TopoLayout layout, bool physical)
+    {
         // ⚠️ No DefaultExtension on purpose. Setting it pinned every save to ".pdf" even when the user picked
         // the PNG file type, and the dispatch below goes by extension – so "PNG" silently produced a PDF.
         // Without it the picker appends the extension of the chosen type, which is what makes the choice real.
